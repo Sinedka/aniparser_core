@@ -104,6 +104,13 @@ def main():
             assert reply["anime"] is None and reply["refreshing"]
             event = client.event(reply["id"], "anime.updated")
             assert event["ok"] and event["anime"]["anime_id"] == 3
+            assert "favorite" not in event["anime"]
+            assert not client.request("subscribeAnime", anime_id=3,
+                                      include_user_state="true")["ok"]
+            reply = client.request("subscribeAnime", anime_id=4, include_user_state=True)
+            assert reply["anime"] is None and reply["refreshing"]
+            card = client.event(reply["id"], "anime.updated")["anime"]
+            assert (card["favorite"], card["status"], card["save_data"]) == (False, 0, None)
             print("PASS cold Anime snapshot and full update")
 
             reply = client.request("subscribeSearch", params={"q": "fail"})
@@ -129,7 +136,18 @@ def main():
             assert client.request("getStatus", anime_id=42)["status"] == 3
             assert client.request("updateAnimeSaveData", anime_id=1, player="P",
                                   dubber="D", episode="1", time=100)["ok"]
+            assert client.request("addFavorite", anime_id=1)["ok"]
+            assert client.request("addPlanned", anime_id=1)["ok"]
+            reply = client.request("subscribeAnime", anime_id=1, include_user_state=True)
+            card = reply["anime"]
+            assert not reply["refreshing"] and card["favorite"] and card["status"] == 1
+            assert card["save_data"] == client.request("getAnimeSaveData", anime_id=1)["save_data"]
+            assert client.request("removeFavorite", anime_id=1)["removed"]
+            assert client.request("removePlanned", anime_id=1)["removed"]
             assert client.request("removeAnimeSaveData", anime_id=1)["removed"]
+            card = client.request("subscribeAnime", anime_id=1, include_user_state=True)["anime"]
+            assert (card["favorite"], card["status"], card["save_data"]) == (False, 0, None)
+            print("PASS combined Anime card reflects local mutations on reopen")
             assert client.request("getAnimeSaveData", anime_id=1)["save_data"] is None
             print("PASS status exclusivity and explicit progress deletion")
 

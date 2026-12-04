@@ -58,6 +58,11 @@ yani::Result<bool> Core::removeAnimeSaveData(std::int64_t id) {
 std::optional<Core::AnimeSaveData>
 Core::getAnimeSaveData(std::int64_t anime_id) const {
   std::lock_guard lock(mutex_);
+  return save_data_locked(anime_id);
+}
+
+std::optional<Core::AnimeSaveData>
+Core::save_data_locked(std::int64_t anime_id) const {
   const auto found = anime_save_data_.find(anime_id);
   if (found == anime_save_data_.end()) return std::nullopt;
   return found->second;
@@ -474,8 +479,18 @@ bool Core::is_anime_status(AnimeStatus status, std::int64_t anime_id) const {
   return anime_states_[index].contains(anime_id);
 }
 
+Core::AnimeUserState Core::getAnimeUserState(std::int64_t anime_id) const {
+  std::lock_guard lock(mutex_);
+  return {favorites_.contains(anime_id), status_locked(anime_id),
+          save_data_locked(anime_id)};
+}
+
 int Core::getStatus(std::int64_t anime_id) const {
   std::lock_guard lock(mutex_);
+  return status_locked(anime_id);
+}
+
+int Core::status_locked(std::int64_t anime_id) const {
   if (anime_states_[static_cast<std::size_t>(AnimeStatus::Planned)].contains(
           anime_id))
     return 1;

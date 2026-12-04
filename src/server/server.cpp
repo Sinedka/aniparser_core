@@ -102,6 +102,10 @@ bool Server::isFavorite(std::int64_t anime_id) const {
   return core_.isFavorite(anime_id);
 }
 
+Core::AnimeUserState Server::getAnimeUserState(std::int64_t anime_id) const {
+  return core_.getAnimeUserState(anime_id);
+}
+
 int Server::getStatus(std::int64_t anime_id) const {
   return core_.getStatus(anime_id);
 }

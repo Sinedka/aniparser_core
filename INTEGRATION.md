@@ -232,7 +232,7 @@ out/Debug/tui/aniparser_tui "$XDG_RUNTIME_DIR/aniparser/ipc.sock"
 | `hello` | `protocol:3`, `transport:"json-lines"` |
 | `subscribeFeed` | `feed`, `refreshing`; затем `feed.updated` |
 | `subscribeSearch` | `results`, `offset`, `limit`, `refreshing`; затем `search.updated` |
-| `subscribeAnime` | `anime`, `refreshing`, `loaded`; затем `anime.updated` |
+| `subscribeAnime` | Запрос принимает `anime_id` и необязательный `include_user_state`. Ответ содержит `anime`, `refreshing`, `loaded`. При `refreshing:true` затем приходит `anime.updated`. |
 | `unsubscribeAnime`, `unsubscribeSearch`, `unsubscribeFeed` | `target_id`, `unsubscribed` |
 | `getVideoOptions` | `qualities` — массив `{quality,url}` |
 | `getVideo` | `url` |
@@ -269,6 +269,26 @@ out/Debug/tui/aniparser_tui "$XDG_RUNTIME_DIR/aniparser/ipc.sock"
 {"id":4,"ok":true,"anime":null,"refreshing":true,"loaded":false}
 {"id":4,"event":"anime.updated","ok":true,"anime_id":771,"anime":{"anime_id":771,"title":"Название","players":[]}}
 ```
+
+У `subscribeAnime` есть необязательный булев параметр `include_user_state`
+(по умолчанию `false`). При значении `true` каждая непустая карточка
+`anime` содержит также `favorite` (bool), `status` (код `getStatus`) и
+`save_data` (объект формата `getAnimeSaveData` или `null`). Эти три поля
+отражают состояние на момент подписки. После изменения пользователем статуса,
+избранного или прогресса новая подписка вернёт новое состояние.
+
+Например, для открытия страницы тайтла вместе с прогрессом отправьте:
+
+```json
+{"id":42,"method":"subscribeAnime","anime_id":771,"include_user_state":true}
+```
+
+Если поиск уже загрузил название и постер, первый ответ может содержать
+частичную карточку с `loaded:true` и `refreshing:true`. Её можно показать
+сразу и заменить содержимым `anime.updated` с тем же `id`.
+Для свежей полной карточки первый ответ содержит `refreshing:false` и уже
+включает список `players` с озвучками и сериями. При пустом кэше сервер
+возвращает `anime:null` до завершения запроса к каталогу.
 
 Аналогично: `feed.updated` содержит `feed`; `search.updated` содержит `results`,
 `offset` и `limit`. Событие может прийти до того, как клиент обработает уже
@@ -473,7 +493,8 @@ AniLibria по alias. Ответ содержит `episodes` по возраст
    серию по `ordinal` и качество прямо из ответа `getAnilibriaVideos`.
    Учитывайте пустой список вариантов. Видеокоманды могут задержать
    обработку следующих команд на том же соединении.
-6. Прочитайте позицию через `getAnimeSaveData`. Восстанавливайте серию и
+6. Возьмите позицию из `anime.save_data`, если запрашивали карточку с
+   `include_user_state:true`, или прочитайте её через `getAnimeSaveData`. Восстанавливайте серию и
    позицию, если источник, озвучка и номер ещё совпадают с доступными.
    Сохраняйте прогресс отдельной командой. Историю, избранное и статус
    меняйте только через их собственные команды.

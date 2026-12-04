@@ -526,6 +526,8 @@ void process(Server &server,
         server.unsubscribeAnime(subscription_id);
       client->send(reply);
     } else if (method == "subscribeAnime") {
+      const bool include_user_state =
+          request.value("include_user_state", false);
       if (!client->begin_stream_subscription("subscribeAnime", id)) {
         client->send(error(
             id, "Duplicate active request ID or stream limit reached (256)"));
@@ -534,9 +536,11 @@ void process(Server &server,
       const auto anime_id = request.at("anime_id").get<std::int64_t>();
       std::weak_ptr<Client> weak_client = client;
       const auto refreshing = std::make_shared<bool>(false);
+      std::optional<Core::AnimeUserState> user_state;
+      if (include_user_state) user_state = server.getAnimeUserState(anime_id);
       const auto subscription_id = server.subscribeAnime(
           anime_id,
-          [weak_client, id, refreshing](
+          [weak_client, id, refreshing, user_state = std::move(user_state)](
               std::int64_t updated_id, std::optional<yani::AnimeResult> anime,
               bool updated, std::optional<yani::ApiError> error) {
             const auto client = weak_client.lock();
@@ -556,6 +560,15 @@ void process(Server &server,
             }
             reply["anime"] =
                 anime ? Server::animeToJson(*anime) : Json(nullptr);
+            if (anime && user_state) {
+              auto &card = reply["anime"];
+              card["favorite"] = user_state->favorite;
+              card["status"] = user_state->status;
+              card["save_data"] =
+                  user_state->save_data
+                      ? Server::animeSaveDataToJson(*user_state->save_data)
+                      : Json(nullptr);
+            }
             const bool keep_active = reply.value("refreshing", false);
             client->send_stream_subscription("subscribeAnime", id, reply,
                                              !updated && keep_active);

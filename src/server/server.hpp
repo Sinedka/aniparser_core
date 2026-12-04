@@ -60,6 +60,7 @@ class Server {
   yani::Result<bool> removeFavorite(std::int64_t anime_id);
   bool isFavorite(std::int64_t anime_id) const;
   int getStatus(std::int64_t anime_id) const;
+  Core::AnimeUserState getAnimeUserState(std::int64_t anime_id) const;
   HistorySnapshot getFavoritesSnapshot(std::size_t offset = 0,
                                        std::size_t limit = 20) const;
   std::uint64_t getFavoritesRevision() const;

@@ -51,6 +51,12 @@ class Core {
     std::int64_t anime_id = 0;
   };
   using AnimeSaveData = aniparser::AnimeSaveData;
+  struct AnimeUserState {
+    bool favorite;
+    int status;
+    std::optional<AnimeSaveData> save_data;
+  };
+  AnimeUserState getAnimeUserState(std::int64_t anime_id) const;
 
   using AnimeCallback = AnimeCache::Callback;
   using AnimeSubscriptionId = AnimeCache::SubscriptionId;
@@ -185,6 +191,8 @@ class Core {
   private:
   using Clock = AnimeCache::Clock;
   enum class AnimeStatus : std::size_t { Planned, Watched, Completed, Dropped };
+  int status_locked(std::int64_t anime_id) const;
+  std::optional<AnimeSaveData> save_data_locked(std::int64_t anime_id) const;
   struct HistorySubscription {
     std::size_t offset = 0;
     std::size_t limit = 20;
