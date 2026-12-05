@@ -39,6 +39,12 @@ inline void validate_request(const nlohmann::json &request) {
   if (!request.at("method").is_string())
     throw std::runtime_error("method must be a string");
   if (request.contains("target_id")) request_id(request.at("target_id"));
+  if (request.at("method") == "updateAppSettings") {
+    if (!request.at("settings").is_object())
+      throw std::runtime_error("settings must be an object");
+    if (request.contains("if_unset") && !request.at("if_unset").is_boolean())
+      throw std::runtime_error("if_unset must be boolean");
+  }
   for (const auto* key : {"anime_id", "time", "offset", "limit"}) {
     if (!request.contains(key)) continue;
     integer(request.at(key),

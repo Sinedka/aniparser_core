@@ -107,6 +107,14 @@ inline Json error(Json id, std::string message) {
   return {{"id", std::move(id)}, {"ok", false}, {"error", std::move(message)}};
 }
 
+inline Json settings_reply(Json id, Core::AppSettingsSnapshot snapshot) {
+  auto reply = ok(std::move(id));
+  reply["settings"] = std::move(snapshot.settings);
+  reply["stored"] = snapshot.stored;
+  reply["revision"] = snapshot.revision;
+  return reply;
+}
+
 // Bound each JSON line, rather than rejecting a valid large line merely
 // because the same recv also contained the beginning of the next command.
 template <typename Call> bool consume_lines(std::string &pending, Call &&call) {
@@ -128,6 +136,7 @@ void process(Server &server,
              const std::shared_ptr<Client> &client,
              const std::string &line) {
   Json id = nullptr;
+  bool settings_stream_started = false;
   try {
     const auto request = Json::parse(line);
     id = request.value("id", Json(nullptr));
@@ -138,6 +147,38 @@ void process(Server &server,
       auto reply = ok(id);
       reply["protocol"] = 3;
       reply["transport"] = "json-lines";
+      client->send(reply);
+    } else if (method == "getAppSettings") {
+      client->send(settings_reply(id, server.getAppSettings()));
+    } else if (method == "updateAppSettings") {
+      auto result = server.updateAppSettings(request.at("settings"),
+                                             request.value("if_unset", false));
+      if (!result) throw OperationError(result.error());
+      client->send(settings_reply(id, std::move(*result)));
+    } else if (method == "subscribeAppSettings") {
+      if (!client->begin_stream_subscription("subscribeAppSettings", id)) {
+        client->send(error(id, "Duplicate active request ID or stream limit reached (256)"));
+        return;
+      }
+      settings_stream_started = true;
+      std::weak_ptr<Client> weak_client = client;
+      const auto token = server.subscribeAppSettings(
+          [weak_client, id](Core::AppSettingsSnapshot snapshot, bool updated) {
+            const auto client = weak_client.lock();
+            if (!client) return;
+            auto reply = settings_reply(id, std::move(snapshot));
+            if (updated) reply["event"] = "settings.updated";
+            client->send_stream_subscription("subscribeAppSettings", id, reply, true);
+          });
+      if (!client->bind_stream_subscription("subscribeAppSettings", id, token))
+        server.unsubscribeAppSettings(token);
+    } else if (method == "unsubscribeAppSettings") {
+      const auto target = request.at("target_id");
+      auto reply = ok(id);
+      std::uint64_t token = 0;
+      reply["target_id"] = target;
+      reply["unsubscribed"] = client->cancel_stream_subscription("subscribeAppSettings", target, &token);
+      if (token) server.unsubscribeAppSettings(token);
       client->send(reply);
     } else if (method == "subscribeHistory") {
       const auto offset = request.value("offset", std::size_t{0});
@@ -727,12 +768,16 @@ void process(Server &server,
     client->cancel_stream_subscription("subscribeAnime", id);
     client->cancel_stream_subscription("subscribeSearch", id);
     client->cancel_stream_subscription("subscribeFeed", id);
+    if (settings_stream_started)
+      client->cancel_stream_subscription("subscribeAppSettings", id);
     client->send(error(id, exception.what()));
   } catch (...) {
     log_server("error", "request id=" + id.dump() + ": unknown server error");
     client->cancel_stream_subscription("subscribeAnime", id);
     client->cancel_stream_subscription("subscribeSearch", id);
     client->cancel_stream_subscription("subscribeFeed", id);
+    if (settings_stream_started)
+      client->cancel_stream_subscription("subscribeAppSettings", id);
     client->send(error(id, "unknown server error"));
   }
 }

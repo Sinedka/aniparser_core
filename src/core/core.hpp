@@ -47,6 +47,18 @@ class TaskPool {
 // never observes storage addresses or cache implementation details.
 class Core {
   public:
+  struct AppSettingsSnapshot {
+    nlohmann::json settings;
+    bool stored;
+    std::uint64_t revision;
+  };
+  using AppSettingsCallback = std::function<void(AppSettingsSnapshot, bool)>;
+
+  AppSettingsSnapshot getAppSettings() const;
+  yani::Result<AppSettingsSnapshot> updateAppSettings(const nlohmann::json &patch,
+                                                       bool ifUnset = false);
+  std::uint64_t subscribeAppSettings(AppSettingsCallback callback);
+  void unsubscribeAppSettings(std::uint64_t id);
   struct HistoryEntry {
     std::int64_t anime_id = 0;
   };
@@ -300,6 +312,15 @@ class Core {
   bool feed_updating_ = false;
   std::vector<FeedObserver> feed_callbacks_;
   SaveManager save_manager_;
+  void load_app_settings();
+  AppSettingsSnapshot app_settings_snapshot_locked() const;
+  std::mutex settings_save_mutex_;
+  nlohmann::json app_settings_;
+  bool settings_stored_ = false;
+  std::optional<yani::ApiError> settings_load_error_;
+  std::uint64_t settings_revision_ = 0;
+  std::uint64_t next_settings_id_ = 0;
+  std::unordered_map<std::uint64_t, AppSettingsCallback> settings_callbacks_;
   std::mutex collection_save_mutex_;
   std::deque<std::function<void()>> notifications_;
   bool dispatching_notifications_ = false;

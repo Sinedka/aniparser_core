@@ -25,6 +25,18 @@ class Server {
 
   explicit Server(Core &core) : core_(core) {}
 
+  Core::AppSettingsSnapshot getAppSettings() const {
+    return core_.getAppSettings();
+  }
+  yani::Result<Core::AppSettingsSnapshot>
+  updateAppSettings(const nlohmann::json &patch, bool ifUnset) {
+    return core_.updateAppSettings(patch, ifUnset);
+  }
+  std::uint64_t subscribeAppSettings(Core::AppSettingsCallback callback) {
+    return core_.subscribeAppSettings(std::move(callback));
+  }
+  void unsubscribeAppSettings(std::uint64_t id) { core_.unsubscribeAppSettings(id); }
+
   AnimeSubscriptionId subscribeAnime(std::int64_t anime_id,
                                      AnimeCallback callback,
                                      bool* refreshing = nullptr);

@@ -222,16 +222,6 @@ yani::Result<aniparser::PersistentState> SaveManager::loadState() const {
 yani::Result<void>
 SaveManager::saveState(const aniparser::PersistentState &state) const {
   if (load_error_) return std::unexpected(*load_error_);
-  const auto fail = [](std::string message,
-                       bool committed = false) -> yani::Result<void> {
-    return std::unexpected(yani::ApiError{.message = std::move(message),
-                                          .data = {{"committed", committed}}});
-  };
-  if (data_directory_.empty()) return fail("No data directory configured");
-  std::error_code error;
-  std::filesystem::create_directories(data_directory_, error);
-  if (error) return fail("Cannot create storage directory: " + error.message());
-
   nlohmann::json items = nlohmann::json::array();
   for (const auto anime_id : state.history) items.push_back(anime_id);
   nlohmann::json favorites = nlohmann::json::array();
@@ -258,7 +248,47 @@ SaveManager::saveState(const aniparser::PersistentState &state) const {
                                 {"favorites", std::move(favorites)},
                                 {"anime_states", std::move(anime_states)},
                                 {"save_data", std::move(save_data)}};
-  const auto destination = data_directory_ / "history.json";
+  return writeStorageFile("history.json", document);
+}
+
+yani::Result<std::optional<nlohmann::json>> SaveManager::loadAppSettings() const {
+  const auto file = data_directory_ / "settings.json";
+  const auto fail = [&]() -> yani::Result<std::optional<nlohmann::json>> {
+    return std::unexpected(yani::ApiError{.message = "Cannot read settings: " + file.string()});
+  };
+  if (data_directory_.empty()) return fail();
+  std::ifstream input(file);
+  if (!input) {
+    std::error_code error;
+    const bool exists = std::filesystem::exists(file, error);
+    if (!error && !exists) return std::nullopt;
+    return fail();
+  }
+  try {
+    const auto document = nlohmann::json::parse(input);
+    if (stored_integer(document.at("version")) != 1) return fail();
+    return std::optional<nlohmann::json>{document.at("settings")};
+  } catch (const std::exception &) {
+    return fail();
+  }
+}
+
+yani::Result<void> SaveManager::saveAppSettings(const nlohmann::json &settings) const {
+  return writeStorageFile("settings.json", {{"version", 1}, {"settings", settings}});
+}
+
+yani::Result<void> SaveManager::writeStorageFile(const char* filename,
+                                                 const nlohmann::json &document) const {
+  const auto fail = [](std::string message,
+                       bool committed = false) -> yani::Result<void> {
+    return std::unexpected(yani::ApiError{.message = std::move(message),
+                                          .data = {{"committed", committed}}});
+  };
+  if (data_directory_.empty()) return fail("No data directory configured");
+  std::error_code error;
+  std::filesystem::create_directories(data_directory_, error);
+  if (error) return fail("Cannot create storage directory: " + error.message());
+  const auto destination = data_directory_ / filename;
   const auto bytes = document.dump(2) + '\n';
 #if defined(_WIN32)
   auto temporary = destination;

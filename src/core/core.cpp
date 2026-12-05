@@ -6,6 +6,7 @@
 Core::Core() : Core(ApiBackend{}) {}
 
 Core::Core(ApiBackend backend) : backend_(std::move(backend)) {
+  load_app_settings();
   auto loaded = save_manager_.loadState();
   if (!loaded)
     std::cerr << "[core] storage is read-only: " << loaded.error().message

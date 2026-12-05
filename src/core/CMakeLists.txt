@@ -2,6 +2,7 @@ add_subdirectory(cache)
 
 add_library(core STATIC
     core.cpp
+    app_settings.cpp
     task_pool.cpp
     anime_service.cpp
     search_feed.cpp

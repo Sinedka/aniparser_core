@@ -319,12 +319,12 @@ struct Client {
     }
     return cancelled;
   }
-  std::vector<std::uint64_t> take_stream_subscription_tokens() {
+  std::vector<std::pair<std::string, std::uint64_t>> take_stream_subscription_tokens() {
     std::lock_guard lock(stream_mutex);
-    std::vector<std::uint64_t> result;
+    std::vector<std::pair<std::string, std::uint64_t>> result;
     result.reserve(stream_subscription_tokens.size());
     for (const auto &[key, token] : stream_subscription_tokens)
-      result.push_back(token);
+      result.emplace_back(key, token);
     stream_subscription_tokens.clear();
     stream_subscriptions.clear();
     return result;
@@ -528,8 +528,12 @@ struct IpcServer::Impl {
     client->clear_dropped_streams();
     for (const auto id : client->take_dropped_subscriptions())
       server.cancelDroppedSubscription(id);
-    for (const auto id : client->take_stream_subscription_tokens())
-      server.unsubscribeAnime(id);
+    for (const auto &[key, id] : client->take_stream_subscription_tokens()) {
+      if (key.starts_with("subscribeAppSettings:"))
+        server.unsubscribeAppSettings(id);
+      else
+        server.unsubscribeAnime(id);
+    }
   }
 
   void process(const std::shared_ptr<Client> &client, const std::string &line) {

@@ -259,6 +259,38 @@ out/Debug/tui/aniparser_tui "$XDG_RUNTIME_DIR/aniparser/ipc.sock"
 `loaded:false`; пустой Search использует `results:[]`. Feed имеет форму
 `FeedResponse` со значениями по умолчанию.
 
+## Настройки приложения
+
+`getAppSettings` читает снимок один раз. `subscribeAppSettings` возвращает
+такой же снимок и отправляет `settings.updated` с тем же `id` после каждой
+записи. Подписка остаётся активной до `unsubscribeAppSettings` с `target_id`
+или до закрытия соединения.
+
+```json
+{"id":1,"method":"subscribeAppSettings"}
+{"id":2,"method":"updateAppSettings","settings":{"player":{"bufferSeconds":90,"opening":"manual"}}}
+{"id":3,"method":"unsubscribeAppSettings","target_id":1}
+```
+
+Ответы чтения, записи и подписки содержат `settings`, `stored` и `revision`.
+`stored` показывает, есть ли сохранённый снимок. `revision` растёт при записи
+в рамках одного запуска сервера. Для записи клиент передаёт только изменённые
+поля. С флагом `if_unset:true` изменения применяются только при отсутствии
+сохранённого снимка. Android использует этот флаг для переноса старых настроек.
+
+| Поле `settings.player` | Допустимые значения | По умолчанию |
+| --- | --- | --- |
+| `autoNext` | `true`, `false` | `true` |
+| `opening` | `automatic`, `manual`, `disabled` | `automatic` |
+| `seekSeconds` | 5, 10, 15, 30 | 10 |
+| `bufferSeconds` | 50–120 с шагом 10 | 50 |
+| `speed` | 0.5, 0.75, 1, 1.25, 1.5, 2 | 1 |
+| `quality` | метка качества, до 64 байт, или `null` | `null` |
+
+Настройки хранятся в `settings.json` в каталоге данных ядра. Запись публикуется
+после атомарной замены файла. При повреждении файла чтение возвращает значения
+по умолчанию, а запись сообщает об ошибке и сохраняет исходный файл.
+
 ## Snapshot и события
 
 `subscribeAnime`, `subscribeSearch`, `subscribeFeed` немедленно отдают имеющийся snapshot. Если
