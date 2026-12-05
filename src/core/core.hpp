@@ -62,6 +62,20 @@ class Core {
   using AnimeSubscriptionId = AnimeCache::SubscriptionId;
   using SearchCallback = std::function<void(
       yani::SearchInput, std::vector<yani::SearchResult>, bool updated)>;
+  enum class SearchCollection {
+    Planned = 1,
+    Watching = 2,
+    Completed = 3,
+    Dropped = 5,
+    Favorites,
+    History
+  };
+  struct SearchPage {
+    std::vector<yani::SearchResult> results;
+    std::optional<std::int64_t> next_offset;
+  };
+  using SearchPageCallback =
+      std::function<void(yani::SearchInput, SearchPage, bool updated)>;
   using ErrorCallback = std::function<void(yani::ApiError)>;
   using FeedCallback = std::function<void(yani::FeedResponse, bool updated)>;
   using HistorySubscriptionId = std::uint64_t;
@@ -109,6 +123,11 @@ class Core {
 
   bool subscribeSearch(yani::SearchInput params,
                        SearchCallback callback,
+                       ErrorCallback on_error = {},
+                       bool* refreshing = nullptr);
+  bool subscribeSearch(yani::SearchInput params,
+                       std::vector<SearchCollection> excluded,
+                       SearchPageCallback callback,
                        ErrorCallback on_error = {},
                        bool* refreshing = nullptr);
   bool searchPageNeedsRefresh(const yani::SearchInput &params) const;

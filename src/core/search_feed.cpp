@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <exception>
 #include <iostream>
+#include <limits>
 #include <utility>
 
 #include "callback_queue.hpp"
@@ -257,6 +258,47 @@ bool Core::subscribeSearch(yani::SearchInput params,
     } catch (...) {}
   }
   return false;
+}
+
+bool Core::subscribeSearch(yani::SearchInput params,
+                           std::vector<SearchCollection> excluded,
+                           SearchPageCallback callback,
+                           ErrorCallback on_error,
+                           bool* refreshing) {
+  if (!callback) return false;
+  params.limit = params.limit.value_or(10);
+  return subscribeSearch(
+      std::move(params),
+      [this, excluded = std::move(excluded), callback = std::move(callback)](
+          yani::SearchInput params, std::vector<yani::SearchResult> rows,
+          bool updated) {
+        const auto offset = params.offset.value_or(0);
+        const auto limit = params.limit.value_or(10);
+        std::optional<std::int64_t> next_offset;
+        if (limit > 0 && rows.size() == static_cast<std::size_t>(limit) &&
+            offset <= std::numeric_limits<std::int64_t>::max() - limit)
+          next_offset = offset + limit;
+
+        if (!excluded.empty()) {
+          std::lock_guard lock(mutex_);
+          std::erase_if(rows, [&](const auto &row) {
+            const auto id = row.anime_id;
+            const int status = status_locked(id);
+            return std::ranges::any_of(excluded, [&](SearchCollection group) {
+              switch (group) {
+              case SearchCollection::Favorites:
+                return favorites_.contains(id);
+              case SearchCollection::History:
+                return history_.contains(id);
+              default:
+                return status == static_cast<int>(group);
+              }
+            });
+          });
+        }
+        callback(std::move(params), {std::move(rows), next_offset}, updated);
+      },
+      std::move(on_error), refreshing);
 }
 
 bool Core::searchPageNeedsRefresh(const yani::SearchInput &params) const {

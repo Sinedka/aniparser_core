@@ -231,7 +231,7 @@ out/Debug/tui/aniparser_tui "$XDG_RUNTIME_DIR/aniparser/ipc.sock"
 | --- | --- |
 | `hello` | `protocol:3`, `transport:"json-lines"` |
 | `subscribeFeed` | `feed`, `refreshing`; затем `feed.updated` |
-| `subscribeSearch` | `results`, `offset`, `limit`, `refreshing`; затем `search.updated` |
+| `subscribeSearch` | `results`, `offset`, `limit`, `next_offset`, `refreshing`; затем `search.updated` |
 | `subscribeAnime` | Запрос принимает `anime_id` и необязательный `include_user_state`. Ответ содержит `anime`, `refreshing`, `loaded`. При `refreshing:true` затем приходит `anime.updated`. |
 | `unsubscribeAnime`, `unsubscribeSearch`, `unsubscribeFeed` | `target_id`, `unsubscribed` |
 | `getVideoOptions` | `qualities` — массив `{quality,url}` |
@@ -291,8 +291,27 @@ out/Debug/tui/aniparser_tui "$XDG_RUNTIME_DIR/aniparser/ipc.sock"
 возвращает `anime:null` до завершения запроса к каталогу.
 
 Аналогично: `feed.updated` содержит `feed`; `search.updated` содержит `results`,
-`offset` и `limit`. Событие может прийти до того, как клиент обработает уже
+`offset`, `limit` и `next_offset`. Событие может прийти до того, как клиент обработает уже
 прочитанный первоначальный ответ. Маршрутизируйте сообщения по ID.
+
+`subscribeSearch` принимает необязательный массив `params.exclude_collections`
+из названий локальных списков. Допустимые значения: `planned` (в планах),
+`watching` (смотрю, коллекция Watched), `completed` (просмотрено),
+`dropped` (брошено), `favorites` (избранное) и `history` (история).
+Тайтл исключается, если входит хотя бы в один выбранный список. Отсутствие
+поля, `null` и пустой массив оставляют результаты без исключений.
+
+```json
+{"id":21,"method":"subscribeSearch","params":{"offset":0,"limit":50,"exclude_collections":["watching","completed"]}}
+```
+
+`offset` относится к исходному каталогу. Страница после исключений может
+содержать меньше `limit` тайтлов, в том числе ни одного. Для продолжения
+передавайте значение `next_offset` из ответа с `refreshing:false` или из
+успешного события `search.updated`. Значение `null` в таком ответе означает
+конец выдачи. При `refreshing:true` дождитесь обновления перед загрузкой
+следующей страницы. Чтобы учесть изменение локальных списков между страницами,
+запустите поиск заново с `offset:0`.
 
 Anime ошибка обновления тоже приходит как `anime.updated`, с `ok:false`,
 `anime:null`, `error` и `status`. Ошибка Feed/Search также приходит событием

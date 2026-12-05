@@ -33,6 +33,16 @@ bool Server::subscribeSearch(yani::SearchInput params,
                                std::move(on_error), refreshing);
 }
 
+bool Server::subscribeSearch(yani::SearchInput params,
+                             std::vector<Core::SearchCollection> excluded,
+                             SearchPageCallback callback,
+                             ErrorCallback on_error,
+                             bool* refreshing) {
+  return core_.subscribeSearch(std::move(params), std::move(excluded),
+                               std::move(callback), std::move(on_error),
+                               refreshing);
+}
+
 bool Server::searchPageNeedsRefresh(const yani::SearchInput &params) const {
   return core_.searchPageNeedsRefresh(params);
 }

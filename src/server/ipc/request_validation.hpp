@@ -71,6 +71,11 @@ inline void validate_request(const nlohmann::json &request) {
     } else if (key == "sort_forward") {
       if (!value.is_boolean())
         throw std::runtime_error("sort_forward must be boolean");
+    } else if (key == "exclude_collections" &&
+               request.at("method") == "subscribeSearch") {
+      if (!value.is_array() || value.size() > 6)
+        throw std::runtime_error(
+            "exclude_collections must be an array of up to six names");
     } else if (key == "min_rating" || key == "max_rating") {
       if (!value.is_number() || !std::isfinite(value.get<double>()) ||
           value.get<double>() < 0 || value.get<double>() > 10)

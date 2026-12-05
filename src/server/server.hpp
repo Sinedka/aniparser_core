@@ -16,6 +16,7 @@ class Server {
   using AnimeCallback = Core::AnimeCallback;
   using AnimeSubscriptionId = Core::AnimeSubscriptionId;
   using SearchCallback = Core::SearchCallback;
+  using SearchPageCallback = Core::SearchPageCallback;
   using ErrorCallback = Core::ErrorCallback;
   using FeedCallback = Core::FeedCallback;
   using HistoryCallback = Core::HistoryCallback;
@@ -33,6 +34,11 @@ class Server {
 
   bool subscribeSearch(yani::SearchInput params,
                        SearchCallback callback,
+                       ErrorCallback on_error = {},
+                       bool* refreshing = nullptr);
+  bool subscribeSearch(yani::SearchInput params,
+                       std::vector<Core::SearchCollection> excluded,
+                       SearchPageCallback callback,
                        ErrorCallback on_error = {},
                        bool* refreshing = nullptr);
   bool searchPageNeedsRefresh(const yani::SearchInput &params) const;

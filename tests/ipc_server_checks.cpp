@@ -50,6 +50,92 @@ Json await_favorites_change(IpcClient &client, const Json &subscription_id) {
   return nullptr;
 }
 
+TEST_F(IpcServerChecks, SearchExcludesLocalCollectionsAndKeepsSourceCursor) {
+  auto api = backend();
+  api.search = [](const yani::SearchInput &params)
+      -> yani::Result<std::vector<yani::SearchResult>> {
+    std::vector<yani::SearchResult> rows;
+    const auto count = params.q == "default-limit" ? 30 : 7;
+    for (auto i = params.offset.value_or(0);
+         i < count &&
+         rows.size() < static_cast<std::size_t>(params.limit.value_or(20));
+         ++i) {
+      yani::SearchResult row;
+      row.anime_id = i + 1;
+      row.title = "Fixture";
+      rows.push_back(std::move(row));
+    }
+    return rows;
+  };
+  Core core(api);
+  ASSERT_TRUE(core.addCompleted(1).value_or(false));
+  ASSERT_TRUE(core.addWatched(2).value_or(false));
+  ASSERT_TRUE(core.addPlanned(3).value_or(false));
+  ASSERT_TRUE(core.addDropped(4).value_or(false));
+  ASSERT_TRUE(core.addFavorite(5).value_or(false));
+  ASSERT_TRUE(core.addHistory(6).value_or(false));
+
+  Server server(core);
+  IpcServer ipc(server, endpoint);
+  ASSERT_TRUE(ipc.start());
+  IpcClient client(2s);
+  ASSERT_TRUE(client.connect_to(endpoint));
+
+  const auto excluded = Json::array(
+      {"completed", "watching", "planned", "dropped", "favorites", "history"});
+  const auto search = [&](int offset, Json exclusions) {
+    return client.request("subscribeSearch",
+                          {{"params",
+                            {{"offset", offset},
+                             {"limit", 6},
+                             {"exclude_collections", exclusions}}}});
+  };
+  const auto refreshed = [&](const Json &initial) -> Json {
+    const auto deadline = std::chrono::steady_clock::now() + 2s;
+    do {
+      for (const auto &message : client.poll_messages())
+        if (message.value("event", "") == "search.updated" &&
+            message.at("id") == initial.at("id"))
+          return message;
+      std::this_thread::sleep_for(5ms);
+    } while (std::chrono::steady_clock::now() < deadline);
+    return nullptr;
+  };
+
+  const auto initial = search(0, excluded);
+  ASSERT_EQ(initial.at("refreshing"), true);
+  EXPECT_TRUE(initial.at("next_offset").is_null());
+  const auto first = refreshed(initial);
+  ASSERT_TRUE(first.is_object());
+  EXPECT_EQ(first.at("results"), Json::array());
+  EXPECT_EQ(first.at("next_offset"), 6);
+
+  const auto second = refreshed(search(6, excluded));
+  ASSERT_TRUE(second.is_object());
+  ASSERT_EQ(second.at("results").size(), 1);
+  EXPECT_EQ(second.at("results").at(0).at("anime_id"), 7);
+  EXPECT_TRUE(second.at("next_offset").is_null());
+
+  const auto unfiltered = search(0, Json::array());
+  EXPECT_EQ(unfiltered.at("refreshing"), false);
+  EXPECT_EQ(unfiltered.at("results").size(), 6);
+  ASSERT_TRUE(core.removeCompleted(1).value_or(false));
+  const auto current = search(0, excluded);
+  EXPECT_EQ(current.at("refreshing"), false);
+  ASSERT_EQ(current.at("results").size(), 1);
+  EXPECT_EQ(current.at("results").at(0).at("anime_id"), 1);
+  EXPECT_EQ(search(0, Json::array({"unknown"})).at("ok"), false);
+  EXPECT_EQ(search(0, Json::array({1})).at("ok"), false);
+  EXPECT_EQ(search(0, "completed").at("ok"), false);
+
+  const auto default_limit = refreshed(client.request(
+      "subscribeSearch", {{"params", {{"q", "default-limit"}}}}));
+  ASSERT_TRUE(default_limit.is_object());
+  EXPECT_EQ(default_limit.at("limit"), 10);
+  EXPECT_EQ(default_limit.at("results").size(), 10);
+  EXPECT_EQ(default_limit.at("next_offset"), 10);
+}
+
 TEST_F(IpcServerChecks, RemainingClientReceivesUpdatesAfterPeerCloses) {
   Core core(backend());
   Server server(core);

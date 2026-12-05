@@ -77,6 +77,31 @@ inline yani::SearchInput parse_search(const Json &json) {
   return p;
 }
 
+inline std::vector<Core::SearchCollection>
+parse_search_exclusions(const Json &params) {
+  using Collection = Core::SearchCollection;
+  const auto names = params.find("exclude_collections");
+  if (names == params.end() || names->is_null()) return {};
+
+  static constexpr std::pair<std::string_view, Collection> options[] = {
+      {"planned", Collection::Planned},     {"watching", Collection::Watching},
+      {"completed", Collection::Completed}, {"dropped", Collection::Dropped},
+      {"favorites", Collection::Favorites}, {"history", Collection::History},
+  };
+  std::vector<Collection> excluded;
+  for (const auto &name : *names) {
+    if (!name.is_string())
+      throw std::runtime_error("exclude_collections must contain string names");
+    const auto &key = name.get_ref<const std::string &>();
+    const auto* option = std::ranges::find_if(
+        options, [&](const auto &option) { return option.first == key; });
+    if (option == std::end(options))
+      throw std::runtime_error("Unknown exclude_collections name");
+    excluded.push_back(option->second);
+  }
+  return excluded;
+}
+
 inline Json ok(Json id) { return {{"id", std::move(id)}, {"ok", true}}; }
 inline Json error(Json id, std::string message) {
   return {{"id", std::move(id)}, {"ok", false}, {"error", std::move(message)}};
@@ -576,19 +601,20 @@ void process(Server &server,
           refreshing.get());
       client->bind_stream_subscription("subscribeAnime", id, subscription_id);
     } else if (method == "subscribeSearch") {
+      const auto search = request.value("params", Json::object());
+      auto params = parse_search(search);
+      auto excluded = parse_search_exclusions(search);
       if (!client->begin_stream_subscription("subscribeSearch", id)) {
         client->send(error(
             id, "Duplicate active request ID or stream limit reached (256)"));
         return;
       }
-      auto params = parse_search(request.value("params", Json::object()));
       std::weak_ptr<Client> weak_client = client;
       const auto refreshing = std::make_shared<bool>(false);
       const bool scheduled = server.subscribeSearch(
-          params,
+          std::move(params), std::move(excluded),
           [weak_client, id, refreshing](yani::SearchInput page,
-                                        std::vector<yani::SearchResult> rows,
-                                        bool updated) {
+                                        Core::SearchPage result, bool updated) {
             const auto client = weak_client.lock();
             if (!client) return;
             auto reply = ok(id);
@@ -596,7 +622,9 @@ void process(Server &server,
             else reply["refreshing"] = *refreshing;
             reply["offset"] = page.offset.value_or(0);
             reply["limit"] = page.limit.value_or(10);
-            reply["results"] = std::move(rows);
+            reply["next_offset"] =
+                result.next_offset ? Json(*result.next_offset) : Json(nullptr);
+            reply["results"] = std::move(result.results);
             const bool keep_active = reply.value("refreshing", false);
             client->send_stream_subscription("subscribeSearch", id, reply,
                                              !updated && keep_active);
