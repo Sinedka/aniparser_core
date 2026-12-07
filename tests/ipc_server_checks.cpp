@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -48,6 +49,34 @@ Json await_favorites_change(IpcClient &client, const Json &subscription_id) {
     std::this_thread::sleep_for(5ms);
   } while (std::chrono::steady_clock::now() < deadline);
   return nullptr;
+}
+
+TEST_F(IpcServerChecks, CatalogGenresReturnProviderDataAndErrors) {
+  auto api = backend();
+  std::atomic<bool> available = false;
+  api.genres = [&available]() -> yani::Result<std::vector<yani::CatalogGenre>> {
+    if (!available)
+      return std::unexpected(
+          yani::ApiError{.status = 503, .message = "Catalog unavailable"});
+    return std::vector<yani::CatalogGenre>{{.title = "Музыка", .value = 12}};
+  };
+  Core core(api);
+  Server server(core);
+  IpcServer ipc(server, endpoint);
+  ASSERT_TRUE(ipc.start());
+  IpcClient client(2s);
+  ASSERT_TRUE(client.connect_to(endpoint));
+
+  const auto failure = client.request("getGenres");
+  EXPECT_EQ(failure.at("ok"), false);
+  EXPECT_EQ(failure.at("status"), 503);
+  EXPECT_EQ(failure.at("error"), "Catalog unavailable");
+
+  available = true;
+  const auto result = client.request("getGenres");
+  EXPECT_EQ(result.at("ok"), true);
+  EXPECT_EQ(result.at("genres"),
+            Json::array({{{"title", "Музыка"}, {"value", 12}}}));
 }
 
 TEST_F(IpcServerChecks, SearchExcludesLocalCollectionsAndKeepsSourceCursor) {

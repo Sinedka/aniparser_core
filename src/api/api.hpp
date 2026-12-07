@@ -27,6 +27,8 @@ Result<AnimeResult> getAnime(std::string_view alias_or_id,
 
 Result<std::vector<SearchResult>> searchTitles(const SearchInput &input);
 
+Result<std::vector<CatalogGenre>> getGenres();
+
 Result<FeedResponse> getFeed();
 
 // Resolve the AniLibria alias stored in yani.tv Anime metadata and return its

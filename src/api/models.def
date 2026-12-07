@@ -92,6 +92,11 @@ YANI_MODEL(Genre,
     YANI_FIELD(std::string, url)
 )
 
+YANI_MODEL(CatalogGenre,
+    YANI_FIELD(std::string, title)
+    YANI_FIELD(std::int64_t, value)
+)
+
 YANI_MODEL(Translates,
     YANI_FIELD(std::string, title)
     YANI_FIELD(std::string, href)

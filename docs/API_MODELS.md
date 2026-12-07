@@ -28,6 +28,7 @@
 - [VideoData](#videodata)
 - [VideoInfo](#videoinfo)
 - [Genre](#genre)
+- [CatalogGenre](#cataloggenre)
 - [Translates](#translates)
 - [Episodes](#episodes)
 - [ScreenshotSizes](#screenshotsizes)
@@ -194,6 +195,15 @@
 | `id` | `std::int64_t` | `id` |
 | `alias` | `std::string` | `alias` |
 | `url` | `std::string` | `url` |
+
+### `CatalogGenre`
+
+Элемент `response.genres` из `GET /anime/genres`.
+
+| Поле C++ | Тип | Имя в JSON |
+| --- | --- | --- |
+| `title` | `std::string` | `title` |
+| `value` | `std::int64_t` | `value` |
 
 ### `Translates`
 

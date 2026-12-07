@@ -230,6 +230,7 @@ out/Debug/tui/aniparser_tui "$XDG_RUNTIME_DIR/aniparser/ipc.sock"
 | Метод | Поля успешного ответа |
 | --- | --- |
 | `hello` | `protocol:3`, `transport:"json-lines"` |
+| `getGenres` | `genres` — массив объектов `{title,value}`. Передавайте выбранные числовые `value` строками в `params.genres` команды `subscribeSearch`. |
 | `subscribeFeed` | `feed`, `refreshing`; затем `feed.updated` |
 | `subscribeSearch` | `results`, `offset`, `limit`, `next_offset`, `refreshing`; затем `search.updated` |
 | `subscribeAnime` | Запрос принимает `anime_id` и необязательный `include_user_state`. Ответ содержит `anime`, `refreshing`, `loaded`. При `refreshing:true` затем приходит `anime.updated`. |

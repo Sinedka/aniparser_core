@@ -54,6 +54,7 @@ class Server {
                        ErrorCallback on_error = {},
                        bool* refreshing = nullptr);
   bool searchPageNeedsRefresh(const yani::SearchInput &params) const;
+  yani::Result<std::vector<yani::CatalogGenre>> getGenres() const;
   bool subscribeFeed(FeedCallback callback,
                      ErrorCallback on_error = {},
                      bool* refreshing = nullptr);

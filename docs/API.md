@@ -22,6 +22,7 @@
 ```cpp
 yani::Result<yani::AnimeResult> yani::getAnime("771", true);
 yani::Result<std::vector<yani::SearchResult>> yani::searchTitles(input);
+yani::Result<std::vector<yani::CatalogGenre>> yani::getGenres();
 yani::Result<yani::FeedResponse> yani::getFeed();
 yani::Result<std::vector<yani::VideoQuality>> yani::getVideoOptions(iframe);
 yani::Result<std::string> yani::getVideo(iframe, "720");
@@ -47,6 +48,7 @@ yani::Result<nlohmann::json> yani::getAnilibriaVideos(771);
   connect timeout 5 секунд и полный timeout 30 секунд.
 - Anime: `GET /anime/{id-or-alias}?need_videos=true|false`.
 - Search: `GET /anime` с фильтрами в query string.
+- Жанры каталога: `GET /anime/genres`, список в `response.genres`.
 - Feed: `GET /feed`.
 - AniLibria episodes: `GET /anime/releases/{alias}` на `anilibria.top` с
   fallback на `api.anilibria.app`. Alias читается из `remote_ids.anilibria_alias`
@@ -77,6 +79,7 @@ yani::Result<nlohmann::json> yani::getAnilibriaVideos(771);
 
 Core использует все поля при построении ключа Search-кэша. TUI отправляет
 `offset` и `limit: 10`, но это правило TUI, а не HTTP-клиента.
+Числовой `value` из списка жанров можно передать строкой в `genres`.
 
 ## Обработка API-моделей
 

@@ -47,6 +47,10 @@ bool Server::searchPageNeedsRefresh(const yani::SearchInput &params) const {
   return core_.searchPageNeedsRefresh(params);
 }
 
+yani::Result<std::vector<yani::CatalogGenre>> Server::getGenres() const {
+  return core_.getGenres();
+}
+
 bool Server::subscribeFeed(FeedCallback callback,
                            ErrorCallback on_error,
                            bool* refreshing) {

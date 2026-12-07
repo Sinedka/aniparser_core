@@ -720,6 +720,12 @@ void process(Server &server,
         client->cancel_stream_subscription("subscribeFeed", id);
         log_server("error", "subscribeFeed: API task pool is stopping");
       }
+    } else if (method == "getGenres") {
+      auto result = server.getGenres();
+      if (!result) throw OperationError(std::move(result.error()));
+      auto reply = ok(id);
+      reply["genres"] = std::move(*result);
+      client->send(reply);
     } else if (method == "getVideo") {
       const auto iframe = request.at("iframe").get<std::string>();
       const auto quality = request.value("quality", std::string{"720"});

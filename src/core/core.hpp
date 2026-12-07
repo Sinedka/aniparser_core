@@ -118,6 +118,8 @@ class Core {
         const yani::SearchInput &)>
         search = yani::searchTitles;
     std::function<yani::Result<yani::FeedResponse>()> feed = yani::getFeed;
+    std::function<yani::Result<std::vector<yani::CatalogGenre>>()> genres =
+        yani::getGenres;
   };
   Core();
   explicit Core(ApiBackend backend);
@@ -143,6 +145,7 @@ class Core {
                        ErrorCallback on_error = {},
                        bool* refreshing = nullptr);
   bool searchPageNeedsRefresh(const yani::SearchInput &params) const;
+  yani::Result<std::vector<yani::CatalogGenre>> getGenres() const;
 
   bool subscribeFeed(FeedCallback callback,
                      ErrorCallback on_error = {},

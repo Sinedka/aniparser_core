@@ -271,6 +271,23 @@ searchTitlesAsync(SearchInput input) {
       [](const nlohmann::json &raw) { return decode_search(raw); });
 }
 
+Result<std::vector<CatalogGenre>> getGenres() {
+  auto response = get("anime/genres");
+  if (!response) return std::unexpected(std::move(response.error()));
+
+  try {
+    auto genres =
+        response->at("response").at("genres").get<std::vector<CatalogGenre>>();
+    for (const auto &genre : genres)
+      if (genre.value <= 0 || genre.title.empty())
+        throw std::runtime_error("Genre response has an invalid ID or title");
+    return genres;
+  } catch (const std::exception &e) {
+    return std::unexpected(ApiError{
+        .status = 200, .message = e.what(), .data = std::move(*response)});
+  }
+}
+
 // ============================================================
 // getFeed
 // ============================================================

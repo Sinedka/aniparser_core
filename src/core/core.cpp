@@ -5,6 +5,10 @@
 
 Core::Core() : Core(ApiBackend{}) {}
 
+yani::Result<std::vector<yani::CatalogGenre>> Core::getGenres() const {
+  return backend_.genres();
+}
+
 Core::Core(ApiBackend backend) : backend_(std::move(backend)) {
   load_app_settings();
   auto loaded = save_manager_.loadState();
