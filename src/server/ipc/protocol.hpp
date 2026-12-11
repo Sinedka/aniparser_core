@@ -615,7 +615,7 @@ void process(Server &server,
             if (updated) {
               reply["event"] = "anime.updated";
               reply["anime_id"] = updated_id;
-              reply["ok"] = anime.has_value();
+              reply["ok"] = anime.has_value() && !error;
               if (error) {
                 reply["error"] = error->message;
                 reply["status"] = error->status;
@@ -725,6 +725,16 @@ void process(Server &server,
       if (!result) throw OperationError(std::move(result.error()));
       auto reply = ok(id);
       reply["genres"] = std::move(*result);
+      client->send(reply);
+    } else if (method == "downloadVideos") {
+      const auto result = server.downloadVideos(
+          request.at("anime_id").get<std::int64_t>(),
+          request.at("player").get<std::string>(),
+          request.at("dubber").get<std::string>(),
+          request.at("episodes").get<std::vector<std::string>>());
+      if (!result) throw OperationError(result.error());
+      auto reply = ok(id);
+      reply["files"] = *result;
       client->send(reply);
     } else if (method == "getVideo") {
       const auto iframe = request.at("iframe").get<std::string>();

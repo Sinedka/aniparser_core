@@ -27,6 +27,7 @@
               cmake
               ninja
               gcc
+              ffmpeg
               gtest
 
               boost

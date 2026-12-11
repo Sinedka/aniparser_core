@@ -61,6 +61,10 @@ Core::ApiBackend fixtures() {
       video.data.dubbing = "Fixture dub";
       video.number = "1";
       result.videos.push_back(video);
+      if (std::getenv("ANIPARSER_FIXTURE_VIDEO_URL")) {
+        video.number = "2";
+        result.videos.push_back(video);
+      }
     }
     return result;
   };
@@ -596,6 +600,18 @@ int main(int argc, char** argv) {
         data_dir(storage);
       }
       auto backend = fixtures();
+      if (const char* url = std::getenv("ANIPARSER_FIXTURE_VIDEO_URL"))
+        backend.videoOptions = [url](std::string_view)
+            -> yani::Result<std::vector<yani::VideoQuality>> {
+          return std::vector<yani::VideoQuality>{
+              {"1080", url}, {"480", "http://127.0.0.1:1/unreachable"}};
+        };
+      if (std::getenv("ANIPARSER_FIXTURE_ANIME_ERROR"))
+        backend.anime = [](std::int64_t,
+                           bool) -> yani::Result<yani::AnimeResult> {
+          return std::unexpected(
+              yani::ApiError{.status = 503, .message = "Offline"});
+        };
       if (std::getenv("ANIPARSER_FIXTURE_FEED_ERROR"))
         backend.feed = []() -> yani::Result<yani::FeedResponse> {
           return std::unexpected(yani::ApiError{

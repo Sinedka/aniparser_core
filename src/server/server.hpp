@@ -37,6 +37,14 @@ class Server {
   }
   void unsubscribeAppSettings(std::uint64_t id) { core_.unsubscribeAppSettings(id); }
 
+  yani::Result<std::vector<std::string>>
+  downloadVideos(std::int64_t anime_id,
+                 const std::string &player,
+                 const std::string &dubber,
+                 const std::vector<std::string> &episodes) {
+    return core_.downloadVideos(anime_id, player, dubber, episodes);
+  }
+
   AnimeSubscriptionId subscribeAnime(std::int64_t anime_id,
                                      AnimeCallback callback,
                                      bool* refreshing = nullptr);

@@ -14,6 +14,8 @@
 #include <unordered_set>
 #include <utility>
 
+#include "json.hpp"
+
 #if defined(_WIN32)
 #define NOMINMAX
 #include <windows.h>
@@ -275,6 +277,45 @@ yani::Result<std::optional<nlohmann::json>> SaveManager::loadAppSettings() const
 
 yani::Result<void> SaveManager::saveAppSettings(const nlohmann::json &settings) const {
   return writeStorageFile("settings.json", {{"version", 1}, {"settings", settings}});
+}
+
+namespace {
+std::string offline_filename(std::int64_t id) {
+  return "offline-anime-" + std::to_string(id) + ".json";
+}
+} // namespace
+
+yani::Result<std::optional<SaveManager::OfflineAnime>>
+SaveManager::loadOfflineAnime(std::int64_t id) const {
+  if (data_directory_.empty()) return std::nullopt;
+  const auto file = data_directory_ / offline_filename(id);
+  try {
+    if (!std::filesystem::exists(file)) return std::nullopt;
+    std::ifstream input(file);
+    auto doc = nlohmann::json::parse(input);
+    if (stored_integer(doc.at("version")) != 1 ||
+        stored_integer(doc.at("anime").at("anime_id")) != id)
+      throw std::runtime_error("Invalid offline anime record");
+    OfflineAnime record{
+        .anime = doc.at("anime").get<yani::AnimeResult>(),
+        .download_title = doc.at("download_title").get<std::string>(),
+        .episodes = doc.at("episodes").get<decltype(OfflineAnime::episodes)>()};
+    if (record.download_title.empty())
+      throw std::runtime_error("Missing download title");
+    return record;
+  } catch (const std::exception &e) {
+    return std::unexpected(yani::ApiError{
+        .message = "Cannot read " + file.string() + ": " + e.what()});
+  }
+}
+
+yani::Result<void>
+SaveManager::saveOfflineAnime(const OfflineAnime &record) const {
+  return writeStorageFile(offline_filename(record.anime.anime_id).c_str(),
+                          {{"version", 1},
+                           {"anime", record.anime},
+                           {"download_title", record.download_title},
+                           {"episodes", record.episodes}});
 }
 
 yani::Result<void> SaveManager::writeStorageFile(const char* filename,

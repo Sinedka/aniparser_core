@@ -83,6 +83,14 @@ AnimeCache::SubscribeResult AnimeCache::subscribe(std::int64_t anime_id,
   return result;
 }
 
+void AnimeCache::restoreOffline(const yani::AnimeResult &anime) {
+  auto* entry = findOrCreate(anime.anime_id);
+  if (!entry || entry->has_full_details) return;
+  entry->value = anime;
+  entry->has_full_details = true;
+  // No refresh timestamp: deliver the saved snapshot and revalidate online.
+}
+
 bool AnimeCache::unsubscribe(SubscriptionId subscription_id) {
   const auto subscription = subscriber_index_.find(subscription_id);
   if (subscription == subscriber_index_.end()) return false;

@@ -235,6 +235,7 @@ out/Debug/tui/aniparser_tui "$XDG_RUNTIME_DIR/aniparser/ipc.sock"
 | `subscribeSearch` | `results`, `offset`, `limit`, `next_offset`, `refreshing`; затем `search.updated` |
 | `subscribeAnime` | Запрос принимает `anime_id` и необязательный `include_user_state`. Ответ содержит `anime`, `refreshing`, `loaded`. При `refreshing:true` затем приходит `anime.updated`. |
 | `unsubscribeAnime`, `unsubscribeSearch`, `unsubscribeFeed` | `target_id`, `unsubscribed` |
+| `downloadVideos` | `anime_id`, `player`, `dubber`, массив строк `episodes`; результат — пути в `files` |
 | `getVideoOptions` | `qualities` — массив `{quality,url}` |
 | `getVideo` | `url` |
 | `subscribeHistory` | `items`, `offset`, `limit`, `revision`, `sequence`, `refreshing`; затем `history.updated` с тем же `id` |
@@ -617,3 +618,24 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
 - Отдельную запись прогресса, смену взаимоисключающих статусов и выбор
   качества. Проверки записи проводите с тестовым каталогом данных.
 - Работу с реальными провайдерами проверяйте отдельно от IPC и mock-сценариев.
+
+### Загрузка эпизодов для офлайн-просмотра
+
+`downloadVideos` принимает ID тайтла, имена плеера и озвучки из карточки и
+от 1 до 1000 строковых номеров эпизодов. Для AniLibria оба имени — `AniLibria`.
+
+```json
+{"id":7,"method":"downloadVideos","anime_id":771,"player":"Kodik","dubber":"AniDub","episodes":["1","2","2.5"]}
+```
+
+Команда отвечает после завершения загрузки. Поле `files` содержит пути на
+машине сервера в порядке запроса. Для каждого эпизода сервер выбирает высшее
+доступное качество и собирает MP4 через `ffmpeg` из PATH без перекодирования.
+Закрытие соединения само по себе не отменяет текущую загрузку.
+
+Путь относительно каталога данных приложения —
+`downloads/<тайтл>/<плеер>/<озвучка>/<тайтл>-<плеер>-<озвучка>-<эпизод>.mp4`.
+Символы, недопустимые в именах файлов, экранируются. Название каталога
+фиксируется при первой загрузке. При ошибке команда возвращает `ok:false`;
+готовые эпизоды остаются на диске. Повторный запрос возвращает пути уже
+скачанных эпизодов, в том числе без сети после перезапуска.

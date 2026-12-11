@@ -63,6 +63,16 @@ inline void validate_request(const nlohmann::json &request) {
         request.at(key).get_ref<const std::string &>().size() > 4096)
       throw std::runtime_error(std::string("Invalid string: ") + key);
   }
+  if (request.at("method") == "downloadVideos") {
+    const auto &episodes = request.at("episodes");
+    if (!episodes.is_array() || episodes.empty() || episodes.size() > 1000)
+      throw std::runtime_error("Expected 1 to 1000 episode numbers");
+    for (const auto &episode : episodes)
+      if (!episode.is_string() ||
+          episode.get_ref<const std::string &>().empty() ||
+          episode.get_ref<const std::string &>().size() > 256)
+        throw std::runtime_error("Invalid episode number");
+  }
   if (!request.contains("params")) return;
   const auto &params = request.at("params");
   if (!params.is_object()) throw std::runtime_error("params must be an object");

@@ -5,6 +5,7 @@ add_library(core STATIC
     app_settings.cpp
     task_pool.cpp
     anime_service.cpp
+    downloads.cpp
     search_feed.cpp
     history.cpp
     collection_changes.cpp

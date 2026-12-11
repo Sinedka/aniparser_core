@@ -22,6 +22,7 @@
 #include "anime_collection.hpp"
 #include "history.hpp"
 #include "save_manager.hpp"
+#include "video_extractor.hpp"
 
 class TaskPool {
   public:
@@ -118,9 +119,17 @@ class Core {
         const yani::SearchInput &)>
         search = yani::searchTitles;
     std::function<yani::Result<yani::FeedResponse>()> feed = yani::getFeed;
+    std::function<yani::Result<std::vector<yani::VideoQuality>>(
+        std::string_view)>
+        videoOptions = yani::getVideoOptions;
     std::function<yani::Result<std::vector<yani::CatalogGenre>>()> genres =
         yani::getGenres;
   };
+  yani::Result<std::vector<std::string>>
+  downloadVideos(std::int64_t anime_id,
+                 const std::string &player,
+                 const std::string &dubber,
+                 const std::vector<std::string> &episodes);
   Core();
   explicit Core(ApiBackend backend);
   ~Core();
@@ -314,6 +323,8 @@ class Core {
   Clock::time_point feed_refreshed_at_{};
   bool feed_updating_ = false;
   std::vector<FeedObserver> feed_callbacks_;
+  std::mutex offline_mutex_;
+  std::mutex download_mutex_;
   SaveManager save_manager_;
   void load_app_settings();
   AppSettingsSnapshot app_settings_snapshot_locked() const;
