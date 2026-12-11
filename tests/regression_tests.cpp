@@ -530,6 +530,85 @@ std::filesystem::path test_directory() {
   return root;
 }
 
+TEST(CoreRegression, DownloadedAnimeSurvivesCacheEviction) {
+  AnimeCache cache;
+  for (std::size_t i = 1; i <= AnimeCache::kCapacity + 2; ++i) {
+    const auto id = static_cast<std::int64_t>(i);
+    yani::AnimeResult anime;
+    anime.anime_id = id;
+    cache.subscribe(id, {});
+    cache.finishRefresh(id, anime);
+    if (i == 1) cache.restoreOffline(anime);
+    if (i == AnimeCache::kCapacity + 1) EXPECT_TRUE(cache.isLoaded(2));
+  }
+  EXPECT_TRUE(cache.isLoaded(1));
+  EXPECT_FALSE(cache.isLoaded(2));
+}
+
+TEST(CoreRegression, PreloadsSavedAnimeBeforeAnyRequest) {
+  const auto dir = test_directory();
+  data_dir(dir);
+  SaveManager storage;
+  for (auto id : {21, 22}) {
+    SaveManager::OfflineAnime record;
+    record.anime.anime_id = id;
+    record.anime.title = "Old title";
+    record.download_title = "Original directory";
+    record.episodes.insert({"player", "dub", "1"});
+    ASSERT_TRUE(storage.saveOfflineAnime(record));
+  }
+  write_file(dir / "offline-anime-23.json", Json{{"version", 999}});
+  std::filesystem::copy_file(dir / "offline-anime-21.json",
+                             dir / "offline-anime-24.json.tmp");
+  auto backend = fixtures();
+  std::atomic<int> calls{0};
+  backend.anime = [&](std::int64_t id,
+                      bool) -> yani::Result<yani::AnimeResult> {
+    ++calls;
+    yani::AnimeResult anime;
+    anime.anime_id = id;
+    anime.title = "Updated";
+    return anime;
+  };
+  std::promise<void> refreshed;
+  std::promise<void> rejected;
+  Core core(backend);
+  EXPECT_TRUE(core.animeIsLoaded(21));
+  EXPECT_TRUE(core.animeIsLoaded(22));
+  EXPECT_FALSE(core.animeIsLoaded(23));
+  EXPECT_FALSE(core.animeIsLoaded(24));
+  EXPECT_TRUE(core.animeNeedsRefresh(21));
+  EXPECT_EQ(calls.load(), 0);
+
+  auto done = refreshed.get_future();
+  core.subscribeAnime(21, [&](auto, auto anime, bool updated, auto error) {
+    EXPECT_FALSE(error.has_value());
+    EXPECT_EQ(anime ? anime->title : "", updated ? "Updated" : "Old title");
+    if (updated) refreshed.set_value();
+  });
+  ASSERT_EQ(done.wait_for(2s), std::future_status::ready);
+  EXPECT_EQ(calls.load(), 1);
+  EXPECT_FALSE(core.animeNeedsRefresh(21));
+  auto record = storage.loadOfflineAnime(21);
+  ASSERT_TRUE(record && *record);
+  EXPECT_EQ((*record)->anime.title, "Updated");
+  EXPECT_EQ((*record)->download_title, "Original directory");
+  EXPECT_TRUE((*record)->episodes.contains({"player", "dub", "1"}));
+
+  // A damaged record must survive a refresh and leave the in-memory copy stale.
+  write_file(dir / "offline-anime-22.json", Json{{"version", 999}});
+  auto rejection = rejected.get_future();
+  core.subscribeAnime(22, [&](auto, auto anime, bool updated, auto error) {
+    if (!updated) return;
+    EXPECT_TRUE(error.has_value());
+    EXPECT_EQ(anime ? anime->title : "", "Old title");
+    rejected.set_value();
+  });
+  ASSERT_EQ(rejection.wait_for(2s), std::future_status::ready);
+  EXPECT_TRUE(core.animeNeedsRefresh(22));
+  EXPECT_EQ(read_file(dir / "offline-anime-22.json").at("version"), 999);
+}
+
 TEST(CoreRegression, Cache) { cache_checks(); }
 TEST(CoreRegression, Storage) { storage_checks(test_directory()); }
 TEST(CoreRegression, Concurrency) { concurrency_checks(test_directory()); }

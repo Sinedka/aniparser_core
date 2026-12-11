@@ -52,7 +52,7 @@ void AnimeCache::Entry::removeFromSearch(const std::string &search_key) {
 }
 
 bool AnimeCache::Entry::canErase() const {
-  return !updating && subscribers.empty() && search_keys.empty();
+  return !offline && !updating && subscribers.empty() && search_keys.empty();
 }
 
 AnimeCache::SubscribeResult AnimeCache::subscribe(std::int64_t anime_id,
@@ -85,7 +85,12 @@ AnimeCache::SubscribeResult AnimeCache::subscribe(std::int64_t anime_id,
 
 void AnimeCache::restoreOffline(const yani::AnimeResult &anime) {
   auto* entry = findOrCreate(anime.anime_id);
-  if (!entry || entry->has_full_details) return;
+  if (!entry->offline) {
+    entry->offline = true;
+    ++offline_count_;
+    removeCandidate(anime.anime_id);
+  }
+  if (entry->has_full_details) return;
   entry->value = anime;
   entry->has_full_details = true;
   // No refresh timestamp: deliver the saved snapshot and revalidate online.
@@ -108,6 +113,11 @@ bool AnimeCache::needsFullRefresh(std::int64_t anime_id) const {
   return found == entries_.end() || !found->second->has_full_details ||
          found->second->refreshed_at == Clock::time_point{} ||
          Clock::now() - found->second->refreshed_at > kRefreshInterval;
+}
+
+bool AnimeCache::isOffline(std::int64_t id) const {
+  const auto found = entries_.find(id);
+  return found != entries_.end() && found->second->offline;
 }
 
 bool AnimeCache::isLoaded(std::int64_t anime_id) const {
@@ -275,7 +285,8 @@ void AnimeCache::removeCandidate(std::int64_t anime_id) {
 }
 
 void AnimeCache::cleanCandidates() {
-  while (entries_.size() >= kCapacity && !cleanup_candidates_.empty()) {
+  while (entries_.size() - offline_count_ >= kCapacity &&
+         !cleanup_candidates_.empty()) {
     const auto anime_id = cleanup_candidates_.front();
     cleanup_candidates_.pop_front();
     cleanup_candidate_index_.erase(anime_id);

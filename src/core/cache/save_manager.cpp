@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cerrno>
+#include <charconv>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
@@ -284,6 +285,43 @@ std::string offline_filename(std::int64_t id) {
   return "offline-anime-" + std::to_string(id) + ".json";
 }
 } // namespace
+
+void SaveManager::visitOfflineAnime(
+    const std::function<void(const yani::AnimeResult &)> &visit) const {
+  if (data_directory_.empty()) return;
+  std::error_code error;
+  std::filesystem::directory_iterator files(data_directory_, error);
+  if (error == std::errc::no_such_file_or_directory) return;
+  for (; !error && files != std::filesystem::directory_iterator{};
+       files.increment(error)) {
+    const auto name = files->path().filename().u8string();
+    constexpr std::u8string_view prefix = u8"offline-anime-";
+    constexpr std::u8string_view suffix = u8".json";
+    if (!name.starts_with(prefix) || !name.ends_with(suffix)) continue;
+    const auto number =
+        name.substr(prefix.size(), name.size() - prefix.size() - suffix.size());
+    const std::string digits(number.begin(), number.end());
+    std::int64_t id;
+    const auto [end, ec] =
+        std::from_chars(digits.data(), digits.data() + digits.size(), id);
+    if (ec != std::errc{} || end != digits.data() + digits.size() || id <= 0 ||
+        digits.front() == '0')
+      continue;
+    std::error_code stat_error;
+    if (!std::filesystem::is_regular_file(files->symlink_status(stat_error))) {
+      std::cerr << "[offline cache] cannot read regular file " << files->path()
+                << '\n';
+      continue;
+    }
+    auto record = loadOfflineAnime(id);
+    if (!record)
+      std::cerr << "[offline cache] " << record.error().message << '\n';
+    else if (*record) visit((*record)->anime);
+  }
+  if (error)
+    std::cerr << "[offline cache] cannot scan " << data_directory_ << ": "
+              << error.message() << '\n';
+}
 
 yani::Result<std::optional<SaveManager::OfflineAnime>>
 SaveManager::loadOfflineAnime(std::int64_t id) const {

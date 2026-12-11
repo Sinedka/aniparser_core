@@ -47,13 +47,9 @@ Core::AnimeSubscriptionId Core::subscribeAnime(std::int64_t anime_id,
       if (callback) callback(id, std::move(anime), updated, std::move(error));
     });
   };
-  auto offline = save_manager_.loadOfflineAnime(anime_id);
-  if (!offline)
-    std::cerr << "[offline cache] " << offline.error().message << '\n';
   AnimeCache::SubscribeResult subscription;
   {
     std::lock_guard lock(mutex_);
-    if (offline && *offline) anime_cache_.restoreOffline((*offline)->anime);
     subscription =
         anime_cache_.subscribe(anime_id, callback ? observer : AnimeCallback{});
     if (refreshing)
@@ -83,20 +79,36 @@ Core::AnimeSubscriptionId Core::subscribeAnime(std::int64_t anime_id,
     std::optional<yani::ApiError> error;
     {
       std::lock_guard storage(offline_mutex_);
-      auto saved = save_manager_.loadOfflineAnime(anime_id);
+      bool offline;
+      {
+        std::lock_guard lock(mutex_);
+        offline = anime_cache_.isOffline(anime_id);
+      }
       if (response && response->anime_id != anime_id)
         response =
             std::unexpected(yani::ApiError{.message = "Anime ID mismatch"});
-      if (response && saved && *saved) {
-        (*saved)->anime = *response;
-        auto write = save_manager_.saveOfflineAnime(**saved);
-        if (!write) error = write.error();
+      if (response && offline) {
+        auto write = safe_api_call<void>([&]() -> yani::Result<void> {
+          auto saved = save_manager_.loadOfflineAnime(anime_id);
+          if (!saved) return std::unexpected(saved.error());
+          if (!*saved)
+            return std::unexpected(
+                yani::ApiError{.message = "Missing saved anime record"});
+          (*saved)->anime = *response;
+          return save_manager_.saveOfflineAnime(**saved);
+        });
+        if (!write) {
+          error = write.error();
+          if (!error->data.is_object() ||
+              !error->data.value("committed", false))
+            response = std::unexpected(*error);
+        }
       }
       std::lock_guard lock(mutex_);
       if (response) updated = *response;
       else error = response.error();
       callbacks = anime_cache_.finishRefresh(anime_id, updated);
-      if (response || (saved && *saved)) updated = anime_cache_.get(anime_id);
+      if (response || offline) updated = anime_cache_.get(anime_id);
     }
     for (auto &pending : callbacks) {
       try {
@@ -111,16 +123,16 @@ Core::AnimeSubscriptionId Core::subscribeAnime(std::int64_t anime_id,
     const yani::ApiError error{.status = 0,
                                .message = "API task pool rejected getAnime " +
                                           std::to_string(anime_id)};
+    std::optional<yani::AnimeResult> offline;
     {
       std::lock_guard lock(mutex_);
+      if (anime_cache_.isOffline(anime_id))
+        offline = anime_cache_.get(anime_id);
       callbacks = anime_cache_.finishRefresh(anime_id, std::nullopt);
     }
     for (auto &pending : callbacks) {
       try {
-        pending.callback(anime_id,
-                         offline && *offline ? std::optional((*offline)->anime)
-                                             : std::nullopt,
-                         true, error);
+        pending.callback(anime_id, offline, true, error);
       } catch (...) {}
     }
   }

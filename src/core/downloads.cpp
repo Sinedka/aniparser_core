@@ -231,6 +231,10 @@ Core::downloadVideos(std::int64_t anime_id,
         }
         (*current)->episodes.insert(key);
         auto pinned = save_manager_.saveOfflineAnime(**current);
+        if (pinned || pinned.error().data.value("committed", false)) {
+          std::lock_guard lock(mutex_);
+          anime_cache_.restoreOffline((*current)->anime);
+        }
         if (!pinned) return pinned;
         saved = std::move(current);
         return {};

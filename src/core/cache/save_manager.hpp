@@ -5,6 +5,7 @@
 
 #include <array>
 #include <filesystem>
+#include <functional>
 #include <set>
 
 #include "history.hpp"
@@ -24,6 +25,8 @@ class SaveManager {
   };
   yani::Result<std::optional<OfflineAnime>>
   loadOfflineAnime(std::int64_t id) const;
+  void visitOfflineAnime(
+      const std::function<void(const yani::AnimeResult &)> &visit) const;
   yani::Result<void> saveOfflineAnime(const OfflineAnime &record) const;
   const std::filesystem::path &dataDirectory() const { return data_directory_; }
 

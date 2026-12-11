@@ -42,6 +42,7 @@ class AnimeCache {
   void restoreOffline(const yani::AnimeResult &anime);
   bool unsubscribe(SubscriptionId subscription_id);
   bool needsFullRefresh(std::int64_t anime_id) const;
+  bool isOffline(std::int64_t anime_id) const;
   bool isLoaded(std::int64_t anime_id) const;
   std::optional<yani::AnimeResult> get(std::int64_t anime_id) const;
 
@@ -76,6 +77,7 @@ private:
     yani::AnimeResult value;
     Clock::time_point refreshed_at{};
     Clock::time_point card_refreshed_at{};
+    bool offline = false;
     bool has_full_details = false;
     bool updating = false;
     std::unordered_map<SubscriptionId, Callback> subscribers;
@@ -96,5 +98,6 @@ private:
   std::list<std::int64_t> cleanup_candidates_;
   std::unordered_map<std::int64_t, std::list<std::int64_t>::iterator>
       cleanup_candidate_index_;
+  std::size_t offline_count_ = 0;
   SubscriptionId next_subscription_id_ = 0;
 };

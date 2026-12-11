@@ -10,6 +10,9 @@ yani::Result<std::vector<yani::CatalogGenre>> Core::getGenres() const {
 }
 
 Core::Core(ApiBackend backend) : backend_(std::move(backend)) {
+  save_manager_.visitOfflineAnime([this](const yani::AnimeResult &anime) {
+    anime_cache_.restoreOffline(anime);
+  });
   load_app_settings();
   auto loaded = save_manager_.loadState();
   if (!loaded)
