@@ -69,11 +69,32 @@ def main():
 
     slots_full, release = Event(), Event()
     served = []
+    retry_hits = {}
+    hls_manifest_attempts = 0
     active_episodes = max_episodes = 0
 
     class SegmentHandler(SimpleHTTPRequestHandler):
         def do_GET(self):
             nonlocal peak, overlapped, active_episodes, max_episodes
+            nonlocal hls_manifest_attempts
+            if self.path == "/hls-retry/episode.m3u8":
+                with lock:
+                    hls_manifest_attempts += 1
+                if hls_manifest_attempts == 1:
+                    return self.send_error(503)
+            if self.path.startswith("/hls-retry/"):
+                self.path = self.path.replace("/hls-retry/", "/one/", 1)
+            if self.path.startswith("/retry/"):
+                episode = self.path.split("/")[2]
+                with lock:
+                    count = retry_hits.get(episode, 0) + 1
+                    retry_hits[episode] = count
+                if episode == "3" or (episode == "2" and count < 4):
+                    return self.send_error(503)
+                if episode == "4":
+                    return self.send_error(404)
+                self.path = "/not-video.mp4" if episode == "5" else "/probe.mp4"
+                return super().do_GET()
             if self.path.startswith("/slots/"):
                 with lock:
                     active_episodes += 1
@@ -196,6 +217,28 @@ def main():
             files = wait_job(client, first)["files"]
             assert files[0] == files[4] == wait_job(client, duplicate)["files"][0]
             assert max_episodes == 8 and sorted(map(int, served)) == list(range(1, 11)), served
+        hls_retry_root = root / "hls-retry-data"
+        hls_retry_root.mkdir()
+        with fixture(binary, hls_retry_root,
+                     ANIPARSER_FIXTURE_VIDEO_URL=f"{base}/hls-retry/{playlist.name}") as client:
+            assert download(client, **selection, episodes=["1"])["ok"]
+            assert hls_manifest_attempts >= 2
+        retry_root = root / "retries"
+        retry_root.mkdir()
+        (root / "not-video.mp4").write_bytes(b"invalid video")
+        with fixture(binary, retry_root, **streams,
+                     ANIPARSER_FIXTURE_QUEUE_URL=f"{base}/retry") as client:
+            job = client.request("downloadVideos", **selection,
+                                 episodes=["1", "2", "2", "3", "4", "5"])["job_id"]
+            shared = client.request("downloadVideos", **selection, episodes=["2"])["job_id"]
+            result = wait_job(client, job)
+            assert result["state"] == "failed", result
+            one, two, duplicate, exhausted, missing, invalid = result["files"]
+            assert Path(one).is_file() and Path(two).is_file()
+            assert two == duplicate and exhausted is None and missing is None and invalid is None
+            recovered = wait_job(client, shared)
+            assert recovered["state"] == "completed" and recovered["files"] == [two]
+            assert retry_hits == {"1": 1, "2": 4, "3": 4, "4": 1, "5": 1}, retry_hits
     finally:
         http.shutdown()
         thread.join()

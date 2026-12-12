@@ -343,6 +343,8 @@ class Core {
     std::vector<std::pair<std::int64_t, std::size_t>> listeners;
   };
   mutable std::mutex download_mutex_;
+  std::condition_variable download_retry_cv_;
+  bool stopping_downloads_ = false;
   std::map<EpisodeKey, EpisodeTransfer> transfers_;
   std::map<std::int64_t, DownloadStatus> download_jobs_;
   std::deque<std::int64_t> finished_downloads_;

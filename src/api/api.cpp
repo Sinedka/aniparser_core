@@ -13,6 +13,33 @@
 
 namespace yani {
 
+ApiError requestError(const cpr::Response &response, std::string message) {
+  ApiError error{.status = static_cast<int>(response.status_code),
+                 .message = std::move(message)};
+  using enum cpr::ErrorCode;
+  switch (response.error.code) {
+  case COULDNT_RESOLVE_PROXY:
+  case COULDNT_RESOLVE_HOST:
+  case COULDNT_CONNECT:
+  case OPERATION_TIMEDOUT:
+  case PARTIAL_FILE:
+  case GOT_NOTHING:
+  case SEND_ERROR:
+  case RECV_ERROR:
+  case SSL_CONNECT_ERROR:
+  case PEER_FAILED_VERIFICATION:
+  case HTTP2:
+  case HTTP2_STREAM:
+  case HTTP3:
+  case QUIC_CONNECT_ERROR:
+    error.network_failure = true;
+    break;
+  default:
+    break;
+  }
+  return error;
+}
+
 namespace {
 
 std::string join(const std::vector<std::string> &values) {
@@ -81,8 +108,7 @@ void addParameter(cpr::Parameters &params,
 
 Result<nlohmann::json> parse_response(const cpr::Response &response) {
   if (response.error.code != cpr::ErrorCode::OK) {
-    return std::unexpected(
-        ApiError{.status = 0, .message = response.error.message, .data = {}});
+    return std::unexpected(requestError(response, response.error.message));
   }
 
   nlohmann::json data;

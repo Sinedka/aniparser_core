@@ -1,17 +1,10 @@
 #include <algorithm>
-#include <cerrno>
+#include <chrono>
 #include <filesystem>
 #include <system_error>
 
 #include "core.hpp"
-
-#ifdef _WIN32
-#include <process.h>
-#else
-#include <spawn.h>
-#include <sys/wait.h>
-extern char** environ;
-#endif
+#include "media_process.hpp"
 
 namespace fs = std::filesystem;
 namespace {
@@ -47,37 +40,6 @@ std::string component(std::string_view input) {
   return result;
 }
 
-yani::Result<void> run_media_tool(std::vector<std::string> args) {
-#ifdef _WIN32
-  std::vector<std::wstring> wide;
-  for (const auto &arg : args)
-    wide.push_back(L"\"" + utf8_path(arg).wstring() + L"\"");
-  std::vector<const wchar_t*> argv;
-  for (const auto &arg : wide) argv.push_back(arg.c_str());
-  argv.push_back(nullptr);
-  if (_wspawnvp(_P_WAIT, utf8_path(args.front()).c_str(), argv.data()) != 0)
-    return failure(args.front() + " failed to process the video");
-#else
-  std::vector<char*> argv;
-  for (auto &arg : args) argv.push_back(arg.data());
-  argv.push_back(nullptr);
-  pid_t pid;
-  const int err = posix_spawnp(&pid, args.front().c_str(), nullptr, nullptr,
-                               argv.data(), environ);
-  if (err)
-    return failure("Cannot start " + args.front() + ": " +
-                   std::generic_category().message(err));
-  int status;
-  pid_t waited;
-  do {
-    waited = waitpid(pid, &status, 0);
-  } while (waited < 0 && errno == EINTR);
-  if (waited < 0 || !WIFEXITED(status) || WEXITSTATUS(status) != 0)
-    return failure(args.front() + " failed to process the video");
-#endif
-  return {};
-}
-
 std::string path_argument(const fs::path &path) {
   const auto utf8 = path.u8string();
   return {utf8.begin(), utf8.end()};
@@ -106,40 +68,43 @@ remux(std::string url,
   auto temp = scratch / "video.mp4";
   const auto url_path =
       std::string_view(url).substr(0, url.find_first_of("?#"));
-  std::vector<std::string> args{"ffmpeg", "-nostdin", "-loglevel", "error"};
-  if (url_path.ends_with(".m3u8")) {
+  std::vector<std::string> args{"ffmpeg", "-nostdin", "-loglevel", "warning"};
+  const bool hls = url_path.ends_with(".m3u8");
+  const auto log = scratch / "media.log";
+  if (hls) {
     // The native downloader reassembles fragments in playlist order, including
     // when an earlier fragment finishes after a later one.
-    auto fetched = run_media_tool({"yt-dlp",
-                                   "--ignore-config",
-                                   "--no-plugin-dirs",
-                                   "--use-extractors",
-                                   "generic",
-                                   "--no-playlist",
-                                   "--no-cache-dir",
-                                   "--quiet",
-                                   "--no-progress",
-                                   "--downloader",
-                                   "m3u8:native",
-                                   "--concurrent-fragments",
-                                   "8",
-                                   "--abort-on-unavailable-fragments",
-                                   "--fragment-retries",
-                                   "3",
-                                   "--socket-timeout",
-                                   "30",
-                                   "--fixup",
-                                   "never",
-                                   "--format",
-                                   "bv+ba/b",
-                                   "--merge-output-format",
-                                   "mkv",
-                                   "--paths",
-                                   path_argument(scratch),
-                                   "--output",
-                                   "source.%(ext)s",
-                                   "--",
-                                   url});
+    auto fetched = aniparser::runMediaTool({"yt-dlp",
+                                            "--ignore-config",
+                                            "--no-plugin-dirs",
+                                            "--use-extractors",
+                                            "generic",
+                                            "--no-playlist",
+                                            "--no-cache-dir",
+                                            "--quiet",
+                                            "--no-progress",
+                                            "--downloader",
+                                            "m3u8:native",
+                                            "--concurrent-fragments",
+                                            "8",
+                                            "--abort-on-unavailable-fragments",
+                                            "--fragment-retries",
+                                            "3",
+                                            "--socket-timeout",
+                                            "30",
+                                            "--fixup",
+                                            "never",
+                                            "--format",
+                                            "bv+ba/b",
+                                            "--merge-output-format",
+                                            "mkv",
+                                            "--paths",
+                                            path_argument(scratch),
+                                            "--output",
+                                            "source.%(ext)s",
+                                            "--",
+                                            url},
+                                           log, true);
     if (!fetched) return fetched;
     fs::path input;
     for (const auto &item : fs::directory_iterator(scratch)) {
@@ -159,7 +124,7 @@ remux(std::string url,
   }
   args.insert(args.end(), {"-map", "0:v:0", "-map", "0:a:0?", "-c", "copy",
                            "-f", "mp4", path_argument(temp)});
-  auto muxed = run_media_tool(std::move(args));
+  auto muxed = aniparser::runMediaTool(std::move(args), log, !hls);
   if (!muxed) return muxed;
   return publish(temp);
 }
@@ -387,7 +352,23 @@ void Core::run_download(const EpisodeKey &key, DownloadBatch &batch) {
   }
   yani::Result<std::string> result;
   try {
-    result = download_episode(batch, std::get<3>(key));
+    const auto &episode = std::get<3>(key);
+    result = download_episode(batch, episode);
+    for (unsigned retry = 0;
+         retry < 3 && !result && result.error().retryableNetwork(); ++retry) {
+      {
+        std::unique_lock lock(download_mutex_);
+        if (download_retry_cv_.wait_for(lock, std::chrono::seconds(1 << retry),
+                                        [this] { return stopping_downloads_; }))
+          break;
+      }
+      // A shared batch may have cached a failed metadata or catalog request.
+      DownloadBatch attempt{.anime_id = batch.anime_id,
+                            .player = batch.player,
+                            .dubber = batch.dubber,
+                            .episodes = {episode}};
+      result = download_episode(attempt, episode);
+    }
   } catch (const std::exception &e) {
     result = failure(e.what());
   } catch (...) { result = failure("Unknown episode download failure"); }

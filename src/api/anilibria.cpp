@@ -91,7 +91,7 @@ Result<nlohmann::json> request_release(std::string_view base,
                cpr::ConnectTimeout{std::chrono::seconds(10)},
                cpr::Timeout{std::chrono::seconds(20)});
   if (response.error.code != cpr::ErrorCode::OK)
-    return std::unexpected(make_error(0, response.error.message));
+    return std::unexpected(requestError(response, response.error.message));
 
   nlohmann::json document;
   try {
@@ -178,10 +178,12 @@ Result<nlohmann::json> getAnilibriaVideos(std::int64_t anime_id) {
 
   std::string errors;
   int last_status = 0;
+  bool network_failure = false;
   auto attempts = nlohmann::json::array();
   for (const auto base : kApiBases) {
     auto release = request_release(base, alias);
     if (!release) {
+      network_failure |= release.error().retryableNetwork();
       last_status = release.error().status;
       attempts.push_back({{"base", base},
                           {"status", last_status},
@@ -193,9 +195,10 @@ Result<nlohmann::json> getAnilibriaVideos(std::int64_t anime_id) {
     }
     return nlohmann::json{{"episodes", normalize_episodes(*release)}};
   }
-  return std::unexpected(make_error(last_status,
-                                    "AniLibria request failed: " + errors,
-                                    {{"attempts", std::move(attempts)}}));
+  auto error = make_error(last_status, "AniLibria request failed: " + errors,
+                          {{"attempts", std::move(attempts)}});
+  error.network_failure = network_failure;
+  return std::unexpected(std::move(error));
 }
 
 } // namespace yani

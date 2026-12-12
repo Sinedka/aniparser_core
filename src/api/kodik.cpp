@@ -163,8 +163,8 @@ KodikVideoExtractor::extract(std::string_view iframe) const {
         cpr::Get(parsed_url, cpr::ConnectTimeout{std::chrono::seconds(5)},
                  cpr::Timeout{std::chrono::seconds(30)});
     if (page.error || page.status_code < 200 || page.status_code >= 300)
-      return std::unexpected(error("Failed to fetch Kodik iframe",
-                                   static_cast<int>(page.status_code)));
+      return std::unexpected(
+          requestError(page, "Failed to fetch Kodik iframe"));
     if (page.text.find("<div class=\"message\">Видео не найдено</div>") !=
         std::string::npos)
       return std::unexpected(error("Kodik video was not found"));
@@ -200,8 +200,8 @@ KodikVideoExtractor::extract(std::string_view iframe) const {
                                  cpr::ConnectTimeout{std::chrono::seconds(5)},
                                  cpr::Timeout{std::chrono::seconds(30)});
     if (player.error || player.status_code < 200 || player.status_code >= 300)
-      return std::unexpected(error("Failed to fetch Kodik player script",
-                                   static_cast<int>(player.status_code)));
+      return std::unexpected(
+          requestError(player, "Failed to fetch Kodik player script"));
 
     const std::regex api_pattern(
         R"rx(\$\.ajax\([^>]+,\s*url:\s*atob\(['"]([^'"]+)['"]\))rx");
@@ -232,8 +232,8 @@ KodikVideoExtractor::extract(std::string_view iframe) const {
         cpr::Timeout{std::chrono::seconds(30)});
     if (response.error || response.status_code < 200 ||
         response.status_code >= 300)
-      return std::unexpected(error("Kodik API request failed",
-                                   static_cast<int>(response.status_code)));
+      return std::unexpected(
+          requestError(response, "Kodik API request failed"));
 
     const auto json = nlohmann::json::parse(response.text);
     const auto links = json.find("links");

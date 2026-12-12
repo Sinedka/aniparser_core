@@ -114,9 +114,8 @@ AksorVideoExtractor::extract(std::string_view iframe) const {
                cpr::ConnectTimeout{std::chrono::seconds(10)},
                cpr::Timeout{std::chrono::seconds(20)});
   if (response.error)
-    return std::unexpected(
-        error("Aksor API request failed: " + response.error.message,
-              static_cast<int>(response.status_code)));
+    return std::unexpected(requestError(response, "Aksor API request failed: " +
+                                                      response.error.message));
 
   nlohmann::json document;
   try {

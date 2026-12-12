@@ -6,6 +6,8 @@ add_library(core STATIC
     task_pool.cpp
     anime_service.cpp
     downloads.cpp
+    media_process.cpp
+    media_process.hpp
     search_feed.cpp
     history.cpp
     collection_changes.cpp

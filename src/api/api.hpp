@@ -16,7 +16,15 @@ struct ApiError {
   int status = 0;
   std::string message;
   nlohmann::json data;
+  bool network_failure = false;
+
+  bool retryableNetwork() const {
+    return network_failure || status == 408 || status == 429 || status == 500 ||
+           status == 502 || status == 503 || status == 504;
+  }
 };
+
+ApiError requestError(const cpr::Response &response, std::string message);
 
 const std::string BASE_URL = "https://api.yani.tv/";
 
