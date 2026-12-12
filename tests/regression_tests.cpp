@@ -62,6 +62,7 @@ Core::ApiBackend fixtures() {
       video.number = "1";
       result.videos.push_back(video);
       if (std::getenv("ANIPARSER_FIXTURE_VIDEO_URL")) {
+        video.iframe_url += "/2";
         video.number = "2";
         result.videos.push_back(video);
       }
@@ -680,10 +681,13 @@ int main(int argc, char** argv) {
       }
       auto backend = fixtures();
       if (const char* url = std::getenv("ANIPARSER_FIXTURE_VIDEO_URL"))
-        backend.videoOptions = [url](std::string_view)
+        backend.videoOptions = [url](std::string_view iframe)
             -> yani::Result<std::vector<yani::VideoQuality>> {
+          const char* second =
+              std::getenv("ANIPARSER_FIXTURE_SECOND_VIDEO_URL");
+          const auto* stream = second && iframe.ends_with("/2") ? second : url;
           return std::vector<yani::VideoQuality>{
-              {"1080", url}, {"480", "http://127.0.0.1:1/unreachable"}};
+              {"1080", stream}, {"480", "http://127.0.0.1:1/unreachable"}};
         };
       if (std::getenv("ANIPARSER_FIXTURE_ANIME_ERROR"))
         backend.anime = [](std::int64_t,
