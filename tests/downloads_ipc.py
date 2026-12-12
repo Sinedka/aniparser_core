@@ -9,7 +9,8 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
-from threading import Thread
+from threading import Event, Lock, Thread
+from time import sleep
 
 sys.dont_write_bytecode = True
 from ipc_regression import launch, stop
@@ -21,6 +22,7 @@ def fixture(binary, root, **env):
         process, client = launch(binary, root / "ipc.sock", root / "data",
                                  log, True, env)
         try:
+            client.socket.settimeout(45)
             yield client
         finally:
             client.close()
@@ -34,10 +36,35 @@ def main():
     root = Path(tempfile.mkdtemp(prefix="downloads-", dir="out")).resolve()
     playlist = root / "episode.m3u8"
     subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i",
-                    "color=size=128x72:duration=1", "-c:v", "libx264",
-                    "-f", "hls", str(playlist)], check=True)
+                    "testsrc2=size=128x72:rate=8:duration=12", "-c:v", "libx264",
+                    "-g", "8", "-sc_threshold", "0", "-hls_time", "1",
+                    "-hls_list_size", "0", "-f", "hls", str(playlist)], check=True)
+    active = peak = 0
+    lock = Lock()
+    eight_requests = Event()
+
+    class SegmentHandler(SimpleHTTPRequestHandler):
+        def do_GET(self):
+            nonlocal active, peak
+            if not self.path.endswith(".ts"):
+                return super().do_GET()
+            with lock:
+                active += 1
+                peak = max(peak, active)
+                if active == 8:
+                    eight_requests.set()
+            try:
+                if not eight_requests.wait(timeout=5):
+                    eight_requests.set()  # Finish promptly if concurrency regresses.
+                if self.path.endswith("episode0.ts"):
+                    sleep(0.1)
+                super().do_GET()
+            finally:
+                with lock:
+                    active -= 1
+
     http = ThreadingHTTPServer(("127.0.0.1", 0),
-                               partial(SimpleHTTPRequestHandler, directory=root))
+                               partial(SegmentHandler, directory=root))
     url = f"http://127.0.0.1:{http.server_port}/{playlist.name}"
     thread = Thread(target=http.serve_forever)
     thread.start()
@@ -57,13 +84,18 @@ def main():
                 "ffprobe", "-v", "error", "-show_format", "-show_streams", "-of", "json", target]))
             assert "mp4" in metadata["format"]["format_name"]
             assert metadata["streams"][0]["height"] == 72
+            assert peak == 8, f"peak concurrent segment requests: {peak}"
+            def frame_hash(path):
+                return subprocess.check_output(["ffmpeg", "-v", "error", "-i", path,
+                                                "-map", "0:v:0", "-f", "hash", "-"])
+            assert frame_hash(target) == frame_hash(playlist)
             valid_media = target.read_bytes()
-            # Exercise the actual ffmpeg failure path and retry a missing file.
+            # An unavailable middle fragment must fail the episode and clean scratch files.
             target.unlink()
-            playlist.rename(root / "backup.m3u8")
+            (root / "episode5.ts").rename(root / "backup.ts")
             assert not client.request("downloadVideos", **selection, episodes=["1"])["ok"]
             assert not target.exists() and not list(target.parent.glob(".download-tmp*"))
-            (root / "backup.m3u8").rename(playlist)
+            (root / "backup.ts").rename(root / "episode5.ts")
             assert client.request("downloadVideos", **selection, episodes=["1"])["ok"]
             assert len(target.read_bytes()) == len(valid_media)
     finally:

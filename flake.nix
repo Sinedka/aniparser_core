@@ -28,6 +28,7 @@
               ninja
               gcc
               ffmpeg
+              yt-dlp
               gtest
 
               boost
