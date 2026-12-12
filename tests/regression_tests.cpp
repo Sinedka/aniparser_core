@@ -60,12 +60,14 @@ Core::ApiBackend fixtures() {
       video.data.player = "Kodik";
       video.data.dubbing = "Fixture dub";
       video.number = "1";
-      result.videos.push_back(video);
       if (std::getenv("ANIPARSER_FIXTURE_VIDEO_URL")) {
-        video.iframe_url += "/2";
-        video.number = "2";
-        result.videos.push_back(video);
-      }
+        for (int i = 1; i <= 10; ++i) {
+          video.number = std::to_string(i);
+          video.iframe_url =
+              "https://kodikplayer.com/season/fixture/" + video.number;
+          result.videos.push_back(video);
+        }
+      } else result.videos.push_back(video);
     }
     return result;
   };
@@ -351,7 +353,9 @@ void concurrency_checks(const std::filesystem::path &root) {
       rejected.set_value(!pool.submit([] {}));
     });
     started.get_future().wait();
-    const bool filled = pool.submit([] {});
+    check("over-capacity batch is rejected as a whole",
+          !pool.submitBatch({[] {}, [] {}}));
+    const bool filled = pool.submitBatch({[] {}});
     release.set_value();
     check("nested submit rejects full queue without blocking worker",
           filled && result.wait_for(2s) == std::future_status::ready &&
@@ -683,6 +687,11 @@ int main(int argc, char** argv) {
       if (const char* url = std::getenv("ANIPARSER_FIXTURE_VIDEO_URL"))
         backend.videoOptions = [url](std::string_view iframe)
             -> yani::Result<std::vector<yani::VideoQuality>> {
+          if (const char* base = std::getenv("ANIPARSER_FIXTURE_QUEUE_URL"))
+            return std::vector<yani::VideoQuality>{
+                {"1080", std::string(base) +
+                             std::string(iframe.substr(iframe.rfind('/'))) +
+                             "/probe.mp4"}};
           const char* second =
               std::getenv("ANIPARSER_FIXTURE_SECOND_VIDEO_URL");
           const auto* stream = second && iframe.ends_with("/2") ? second : url;

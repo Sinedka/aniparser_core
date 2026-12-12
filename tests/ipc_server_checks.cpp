@@ -178,9 +178,9 @@ TEST_F(IpcServerChecks, RemainingClientReceivesUpdatesAfterPeerCloses) {
   {
     IpcClient first(2s);
     ASSERT_TRUE(first.connect_to(endpoint));
-    EXPECT_EQ(first.request("hello").at("protocol"), 3);
+    EXPECT_EQ(first.request("hello").at("protocol"), 4);
     ASSERT_TRUE(second.connect_to(endpoint));
-    EXPECT_EQ(second.request("hello").at("protocol"), 3);
+    EXPECT_EQ(second.request("hello").at("protocol"), 4);
     const auto first_subscription = first.request("subscribeFavorites");
     subscription = second.request("subscribeFavorites");
     ASSERT_EQ(first_subscription.at("ok"), true);
@@ -223,7 +223,7 @@ TEST_F(IpcServerChecks, ReconnectReadsFavoritesAfterRestart) {
     ASSERT_TRUE(ipc.start());
     IpcClient client(2s);
     ASSERT_TRUE(client.connect_to(endpoint));
-    EXPECT_EQ(client.request("hello").at("protocol"), 3);
+    EXPECT_EQ(client.request("hello").at("protocol"), 4);
     EXPECT_EQ(client.request("isFavorite", anime).at("value"), true);
   }
 }

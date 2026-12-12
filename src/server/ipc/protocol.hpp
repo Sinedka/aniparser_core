@@ -145,7 +145,7 @@ void process(Server &server,
     log_json("command", request);
     if (method == "hello") {
       auto reply = ok(id);
-      reply["protocol"] = 3;
+      reply["protocol"] = 4;
       reply["transport"] = "json-lines";
       client->send(reply);
     } else if (method == "getAppSettings") {
@@ -734,7 +734,24 @@ void process(Server &server,
           request.at("episodes").get<std::vector<std::string>>());
       if (!result) throw OperationError(result.error());
       auto reply = ok(id);
-      reply["files"] = *result;
+      reply["job_id"] = *result;
+      client->send(reply);
+    } else if (method == "getDownloadStatus") {
+      const auto job_id = aniparser::ipc::integer(request.at("job_id"), 1);
+      const auto result = server.getDownloadStatus(job_id);
+      if (!result) throw OperationError(result.error());
+      auto reply = ok(id);
+      reply["job_id"] = job_id;
+      reply["state"] = result->state;
+      reply["remaining"] = result->remaining;
+      reply["files"] = Json::array();
+      for (const auto &path : result->files)
+        reply["files"].push_back(path.empty() ? Json(nullptr) : Json(path));
+      if (result->error) {
+        reply["error"] = result->error->message;
+        reply["status"] = result->error->status;
+        reply["data"] = result->error->data;
+      }
       client->send(reply);
     } else if (method == "getVideo") {
       const auto iframe = request.at("iframe").get<std::string>();

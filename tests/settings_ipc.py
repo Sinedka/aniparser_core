@@ -43,7 +43,7 @@ def main():
                     assert writer.request("updateAppSettings",
                                           settings={"player": {"bufferSeconds": 90,
                                                                "speed": 1.25, "quality": "720p"}})["ok"]
-                    assert observer.request("hello")["protocol"] == 3
+                    assert observer.request("hello")["protocol"] == 4
                     assert observer.events == []
                     observer.request("subscribeAppSettings")
                 finally:

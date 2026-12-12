@@ -10,10 +10,13 @@
 #include <deque>
 #include <functional>
 #include <list>
+#include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -32,6 +35,7 @@ class TaskPool {
   TaskPool &operator=(const TaskPool &) = delete;
 
   bool submit(std::function<void()> task);
+  bool submitBatch(std::list<std::function<void()>> tasks);
   void shutdown(bool discard_pending = false);
 
   private:
@@ -39,7 +43,7 @@ class TaskPool {
   const std::size_t queue_limit_;
   std::mutex mutex_;
   std::condition_variable condition_;
-  std::deque<std::function<void()>> queue_;
+  std::list<std::function<void()>> queue_;
   std::vector<std::thread> workers_;
   bool stopping_ = false;
 };
@@ -125,7 +129,14 @@ class Core {
     std::function<yani::Result<std::vector<yani::CatalogGenre>>()> genres =
         yani::getGenres;
   };
-  yani::Result<std::vector<std::string>>
+  struct DownloadStatus {
+    std::string state = "queued";
+    std::vector<std::string> files;
+    std::size_t remaining = 0;
+    std::optional<yani::ApiError> error;
+  };
+  yani::Result<DownloadStatus> getDownloadStatus(std::int64_t job_id) const;
+  yani::Result<std::int64_t>
   downloadVideos(std::int64_t anime_id,
                  const std::string &player,
                  const std::string &dubber,
@@ -324,7 +335,24 @@ class Core {
   bool feed_updating_ = false;
   std::vector<FeedObserver> feed_callbacks_;
   std::mutex offline_mutex_;
-  std::mutex download_mutex_;
+  struct DownloadBatch;
+  using EpisodeKey =
+      std::tuple<std::int64_t, std::string, std::string, std::string>;
+  struct EpisodeTransfer {
+    bool running = false;
+    std::vector<std::pair<std::int64_t, std::size_t>> listeners;
+  };
+  mutable std::mutex download_mutex_;
+  std::map<EpisodeKey, EpisodeTransfer> transfers_;
+  std::map<std::int64_t, DownloadStatus> download_jobs_;
+  std::deque<std::int64_t> finished_downloads_;
+  std::int64_t next_download_id_ = 0;
+  static constexpr std::size_t download_capacity_ = 2048;
+  TaskPool download_workers_{8, download_capacity_};
+  void run_download(const EpisodeKey &key, DownloadBatch &batch);
+  yani::Result<std::string> download_episode(DownloadBatch &batch,
+                                             const std::string &episode);
+  yani::Result<yani::AnimeResult> prepare_download(DownloadBatch &batch);
   SaveManager save_manager_;
   void load_app_settings();
   AppSettingsSnapshot app_settings_snapshot_locked() const;

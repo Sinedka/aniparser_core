@@ -58,5 +58,6 @@ Core::Core(ApiBackend backend) : backend_(std::move(backend)) {
 }
 Core::~Core() {
   std::cerr << "[core] destroying instance=" << this << '\n';
+  download_workers_.shutdown(true);
   tasks_.shutdown(true);
 }

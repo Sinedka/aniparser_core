@@ -68,7 +68,7 @@ git diff --check
 - Planned, watched, completed, and dropped are mutually exclusive; history and
   favorites remain independent. Preserve documented status numbers, collection
   limits, and paginated snapshot `revision` / `sequence` semantics.
-- IPC uses JSON Lines, protocol version 3. Echo request IDs in responses and
+- IPC uses JSON Lines, protocol version 4. Echo request IDs in responses and
   updates; validate payloads and retain `ok:false` / `error` responses.
   Preserve subscription cancellation and disconnect cleanup.
 - For protocol changes, update handlers in both `ipc/unix.cpp` and

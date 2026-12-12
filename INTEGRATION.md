@@ -2,7 +2,7 @@
 
 Этот файл можно целиком передать нейросети вместе с проектом клиента.
 Он описывает подключение стороннего приложения к локальному Aniparser Core
-через IPC версии 3.
+через IPC версии 4.
 
 ## Задание для реализации
 
@@ -138,8 +138,8 @@ out/Debug/tui/aniparser_tui "$XDG_RUNTIME_DIR/aniparser/ipc.sock"
 - Stream не сохраняет границы `send`/`recv`. Клиент собирает буфер и разбирает
   его только по LF; один `recv` может содержать часть строки или несколько строк.
 - Максимальный размер одной команды сервера — 1 MiB.
-- Первым запросом следует отправить `hello`. Протокол сейчас версии `3`.
-- В версии 3 запросы, которые возвращают snapshot и события обновления,
+- Первым запросом следует отправить `hello`. Протокол сейчас версии `4`.
+- Начиная с версии 3 запросы, которые возвращают snapshot и события обновления,
   называются `subscribeAnime`, `subscribeSearch`, `subscribeFeed`,
   `subscribeHistory`, `subscribeFavorites` и `subscribePlanned`/
   `subscribeWatched`/`subscribeCompleted`/`subscribeDropped`. Старые потоковые
@@ -159,7 +159,7 @@ out/Debug/tui/aniparser_tui "$XDG_RUNTIME_DIR/aniparser/ipc.sock"
 
 ```json
 {"id":1,"method":"hello"}
-{"id":1,"ok":true,"protocol":3,"transport":"json-lines"}
+{"id":1,"ok":true,"protocol":4,"transport":"json-lines"}
 ```
 
 Успешный ответ содержит `ok:true`; ошибка — `ok:false` и человекочитаемое
@@ -229,13 +229,14 @@ out/Debug/tui/aniparser_tui "$XDG_RUNTIME_DIR/aniparser/ipc.sock"
 
 | Метод | Поля успешного ответа |
 | --- | --- |
-| `hello` | `protocol:3`, `transport:"json-lines"` |
+| `hello` | `protocol:4`, `transport:"json-lines"` |
 | `getGenres` | `genres` — массив объектов `{title,value}`. Передавайте выбранные числовые `value` строками в `params.genres` команды `subscribeSearch`. |
 | `subscribeFeed` | `feed`, `refreshing`; затем `feed.updated` |
 | `subscribeSearch` | `results`, `offset`, `limit`, `next_offset`, `refreshing`; затем `search.updated` |
 | `subscribeAnime` | Запрос принимает `anime_id` и необязательный `include_user_state`. Ответ содержит `anime`, `refreshing`, `loaded`. При `refreshing:true` затем приходит `anime.updated`. |
 | `unsubscribeAnime`, `unsubscribeSearch`, `unsubscribeFeed` | `target_id`, `unsubscribed` |
-| `downloadVideos` | `anime_id`, `player`, `dubber`, массив строк `episodes`; результат — пути в `files` |
+| `downloadVideos` | Ставит серии в очередь и возвращает `job_id` |
+| `getDownloadStatus` | По `job_id` возвращает состояние, число оставшихся позиций и пути |
 | `getVideoOptions` | `qualities` — массив `{quality,url}` |
 | `getVideo` | `url` |
 | `subscribeHistory` | `items`, `offset`, `limit`, `revision`, `sequence`, `refreshing`; затем `history.updated` с тем же `id` |
@@ -587,7 +588,7 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
 
         send({"id": 1, "method": "hello"})
         hello = receive(1)
-        if hello.get("protocol") != 3 or hello.get("transport") != "json-lines":
+        if hello.get("protocol") != 4 or hello.get("transport") != "json-lines":
             raise RuntimeError(f"Unsupported IPC handshake: {hello}")
         print(hello)
 
@@ -628,12 +629,33 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
 {"id":7,"method":"downloadVideos","anime_id":771,"player":"Kodik","dubber":"AniDub","episodes":["1","2","2.5"]}
 ```
 
-Команда отвечает после завершения загрузки. Поле `files` содержит пути на
-машине сервера в порядке запроса. В одном запросе одновременно скачиваются до
-двух разных эпизодов. Чтобы загрузить сезон параллельно, передайте серии одним
-массивом: отдельные команды загрузки сервер выполняет по очереди. Повтор номера
-возвращает тот же путь. После ошибки уже начатая соседняя серия может завершиться
-и сохраниться; оставшиеся в очереди серии можно запросить повторно.
+С версии 4 ответ подтверждает постановку в очередь. Пример ответа:
+
+```json
+{"id":7,"ok":true,"job_id":12}
+```
+
+Запрашивайте статус с тем же `job_id`, в том числе после переподключения:
+
+```json
+{"id":8,"method":"getDownloadStatus","job_id":12}
+```
+
+При успешном запросе статуса `ok:true`. Поле `state` принимает значения
+`queued`, `running`, `completed` и `failed`. `remaining` — число незавершённых
+позиций. Массив `files` содержит пути на машине сервера в порядке исходного
+запроса, включая повторы; ещё не скачанным и неудачным позициям соответствует
+`null`. При ошибке серии в ответе появляются `error`, `status` и `data`;
+остальные серии продолжают загрузку. Задача получает итоговый статус после
+обработки всех позиций. Неизвестный `job_id` возвращает `ok:false`.
+
+У всех клиентов одна очередь на восемь одновременно обрабатываемых серий.
+Совпадающие запросы одной серии с теми же тайтлом, плеером и озвучкой делят
+одну загрузку. Очередь в памяти принимает до 2048 ожидающих серий и 128
+активных задач; при переполнении запрос отклоняется целиком. Доступны последние
+128 завершённых задач. Идентификаторы действуют в пределах запуска Core.
+После перезапуска можно заново поставить нужные серии в очередь.
+
 Для каждого эпизода сервер выбирает высшее
 доступное качество. Для HLS-плейлистов `.m3u8` сервер использует `yt-dlp`:
 загружает до восьми сегментов одной серии одновременно и собирает их в порядке
@@ -645,6 +667,6 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
 Путь относительно каталога данных приложения —
 `downloads/<тайтл>/<плеер>/<озвучка>/<тайтл>-<плеер>-<озвучка>-<эпизод>.mp4`.
 Символы, недопустимые в именах файлов, экранируются. Название каталога
-фиксируется при первой загрузке. При ошибке команда возвращает `ok:false`;
-готовые эпизоды остаются на диске. Повторный запрос возвращает пути уже
-скачанных эпизодов, в том числе без сети после перезапуска.
+фиксируется при первой загрузке. Готовые эпизоды остаются на диске. Повторный
+запрос создаёт задачу, которая использует уже скачанные эпизоды, в том числе
+без сети после перезапуска.

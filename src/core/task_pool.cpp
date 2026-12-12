@@ -42,8 +42,19 @@ bool TaskPool::submit(std::function<void()> task) {
   return true;
 }
 
+bool TaskPool::submitBatch(std::list<std::function<void()>> tasks) {
+  {
+    std::lock_guard lock(mutex_);
+    if (stopping_ || tasks.size() > queue_limit_ - queue_.size()) return false;
+    if (tasks.empty()) return true;
+    queue_.splice(queue_.end(), tasks);
+  }
+  condition_.notify_all();
+  return true;
+}
+
 void TaskPool::shutdown(bool discard_pending) {
-  std::deque<std::function<void()>> discarded;
+  std::list<std::function<void()>> discarded;
   {
     std::lock_guard lock(mutex_);
     if (stopping_) return;

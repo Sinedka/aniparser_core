@@ -13,7 +13,7 @@ from threading import Event, Lock, Thread
 from time import monotonic, sleep
 
 sys.dont_write_bytecode = True
-from ipc_regression import launch, stop
+from ipc_regression import Client, launch, stop
 
 
 @contextmanager
@@ -27,6 +27,26 @@ def fixture(binary, root, **env):
         finally:
             client.close()
             stop(process)
+
+
+def wait_job(client, job_id):
+    deadline = monotonic() + 40
+    while monotonic() < deadline:
+        reply = client.request("getDownloadStatus", job_id=job_id)
+        assert reply["ok"], reply
+        if reply["state"] in ("failed", "completed"):
+            assert reply["remaining"] == 0
+            return reply
+        sleep(0.03)
+    raise AssertionError(f"Download job {job_id} did not finish")
+
+
+def download(client, **request):
+    reply = client.request("downloadVideos", **request)
+    if not reply["ok"]:
+        return reply
+    result = wait_job(client, reply["job_id"])
+    return {**result, "ok": result["state"] == "completed"}
 
 
 def main():
@@ -47,9 +67,27 @@ def main():
     lock = Lock()
     eight_requests = Event()
 
+    slots_full, release = Event(), Event()
+    served = []
+    active_episodes = max_episodes = 0
+
     class SegmentHandler(SimpleHTTPRequestHandler):
         def do_GET(self):
-            nonlocal peak, overlapped
+            nonlocal peak, overlapped, active_episodes, max_episodes
+            if self.path.startswith("/slots/"):
+                with lock:
+                    active_episodes += 1
+                    max_episodes = max(max_episodes, active_episodes)
+                    served.append(self.path.split("/")[2])
+                    if active_episodes == 8:
+                        slots_full.set()
+                try:
+                    release.wait(timeout=15)
+                    self.path = "/probe.mp4"
+                    return super().do_GET()
+                finally:
+                    with lock:
+                        active_episodes -= 1
             _, stream, resource = self.path.split("/", 2)
             self.path = "/" + resource
             if not self.path.endswith(".ts"):
@@ -90,14 +128,14 @@ def main():
         with fixture(binary, serial_root, **streams) as client:
             start = monotonic()
             for number in ("2", "1"):
-                assert client.request("downloadVideos", **selection, episodes=[number])["ok"]
+                assert download(client, **selection, episodes=[number])["ok"]
             serial_seconds = monotonic() - start
         assert not overlapped
         with fixture(binary, root, **streams) as client:
             for bad in ([], [1], [""], "1"):
-                assert not client.request("downloadVideos", **selection, episodes=bad)["ok"]
+                assert not download(client, **selection, episodes=bad)["ok"]
             start = monotonic()
-            reply = client.request("downloadVideos", **selection, episodes=["2", "1", "2"])
+            reply = download(client, **selection, episodes=["2", "1", "2"])
             parallel_seconds = monotonic() - start
             assert overlapped and segment_starts == {"one": 2, "two": 2}, segment_starts
             print(f"Two uncached episodes: serial {serial_seconds:.3f}s, "
@@ -118,15 +156,46 @@ def main():
             valid_media = target.read_bytes()
             # An unavailable middle fragment must fail the episode and clean scratch files.
             target.unlink()
-            assert not client.request("downloadVideos", **selection, episodes=["1", "99"])["ok"]
+            failed = download(client, **selection, episodes=["1", "99"])
+            assert not failed["ok"] and failed["files"] == [str(target), None], failed
             assert target.is_file()  # The healthy in-flight sibling finished before the error reply.
             target.unlink()
             (root / "episode5.ts").rename(root / "backup.ts")
-            assert not client.request("downloadVideos", **selection, episodes=["1"])["ok"]
+            assert not download(client, **selection, episodes=["1"])["ok"]
             assert not target.exists() and not list(target.parent.glob(".download-tmp*"))
             (root / "backup.ts").rename(root / "episode5.ts")
-            assert client.request("downloadVideos", **selection, episodes=["1"])["ok"]
+            assert download(client, **selection, episodes=["1"])["ok"]
             assert len(target.read_bytes()) == len(valid_media)
+        queue_root = root / "queue"
+        queue_root.mkdir()
+        subprocess.run(["ffmpeg", "-v", "error", "-i", playlist, "-c", "copy",
+                        "-movflags", "+faststart", root / "probe.mp4"], check=True)
+        with fixture(binary, queue_root, **streams,
+                     ANIPARSER_FIXTURE_QUEUE_URL=f"{base}/slots") as client:
+            for bad_id in (0, -1, 1.5, "1", 999999):
+                assert not client.request("getDownloadStatus", job_id=bad_id)["ok"]
+            peer = Client(queue_root / "ipc.sock")
+            try:
+                first = peer.request("downloadVideos", **selection,
+                                     episodes=["1", "2", "3", "4", "1"])["job_id"]
+            finally:
+                peer.close()
+            second = client.request("downloadVideos", **selection,
+                                    episodes=["5", "6", "7", "8"])["job_id"]
+            assert slots_full.wait(timeout=8)
+            third = client.request("downloadVideos", **selection, episodes=["9", "10"])["job_id"]
+            duplicate = client.request("downloadVideos", **selection, episodes=["1"])["job_id"]
+            try:
+                assert client.request("getDownloadStatus", job_id=first)["state"] == "running"
+                assert client.request("getDownloadStatus", job_id=third)["state"] == "queued"
+                assert client.request("getDownloadStatus", job_id=duplicate)["state"] == "running"
+            finally:
+                release.set()
+            for job in (first, second, third, duplicate):
+                assert wait_job(client, job)["state"] == "completed"
+            files = wait_job(client, first)["files"]
+            assert files[0] == files[4] == wait_job(client, duplicate)["files"][0]
+            assert max_episodes == 8 and sorted(map(int, served)) == list(range(1, 11)), served
     finally:
         http.shutdown()
         thread.join()
@@ -146,10 +215,10 @@ def main():
         assert reply["anime"]["title"] == "Fixture 1"
         event = client.event(reply["id"], "anime.updated")
         assert not event["ok"] and event["anime"]["players"] and event["status"] == 503
-        assert client.request("downloadVideos", **selection, episodes=["1"])["files"] == [str(target)]
+        assert download(client, **selection, episodes=["1"])["files"] == [str(target)]
     record.write_text("invalid JSON")
     with fixture(binary, root) as client:
-        reply = client.request("downloadVideos", **selection, episodes=["1"])
+        reply = download(client, **selection, episodes=["1"])
         assert not reply["ok"] and record.read_text() == "invalid JSON"
         assert target.is_file()
     print("PASS HLS to MP4, retry, persistent refresh, restart and offline playback path")

@@ -99,7 +99,7 @@ def main():
         process, client = launch(build / "tests/aniparser_checks", endpoint,
                                  root / "data", log, True)
         try:
-            assert client.request("hello")["protocol"] == 3
+            assert client.request("hello")["protocol"] == 4
             reply = client.request("subscribeAnime", anime_id=3)
             assert reply["anime"] is None and reply["refreshing"]
             event = client.event(reply["id"], "anime.updated")
