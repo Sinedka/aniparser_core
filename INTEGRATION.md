@@ -626,7 +626,7 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
 от 1 до 1000 строковых номеров эпизодов. Для AniLibria оба имени — `AniLibria`.
 
 ```json
-{"id":7,"method":"downloadVideos","anime_id":771,"player":"Kodik","dubber":"AniDub","episodes":["1","2","2.5"]}
+{"id":7,"method":"downloadVideos","anime_id":771,"player":"Плеер Kodik","dubber":"Озвучка AniLibria","episodes":["1","2"]}
 ```
 
 С версии 4 ответ подтверждает постановку в очередь. Пример ответа:
