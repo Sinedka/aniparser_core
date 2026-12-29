@@ -1,7 +1,6 @@
 #include <array>
 #include <span>
 
-#include "aksor.hpp"
 #include "kodik.hpp"
 #include "video_extractor.hpp"
 
@@ -10,8 +9,7 @@ namespace {
 
 std::span<const VideoExtractor* const> extractors() noexcept {
   static const KodikVideoExtractor kodik;
-  static const AksorVideoExtractor aksor;
-  static const std::array<const VideoExtractor*, 2> registry{&kodik, &aksor};
+  static const std::array<const VideoExtractor*, 1> registry{&kodik};
   return registry;
 }
 
@@ -38,6 +36,20 @@ Result<std::string> getVideo(std::string_view iframe,
     return std::unexpected(ApiError{
         .status = 0, .message = "No stream quality available", .data = {}});
   return options->front().url;
+}
+
+Result<nlohmann::json> getAnilibriaVideos(std::int64_t) {
+  return std::unexpected(ApiError{.message = "AniLibria provider is disabled"});
+}
+
+bool isDisabledPlayer(std::string_view player) {
+  std::string name;
+  for (char c : player) {
+    if (c == ' ' || c == '.' || c == '_' || c == '-') continue;
+    name += (c >= 'A' && c <= 'Z') ? static_cast<char>(c + 'a' - 'A') : c;
+  }
+  return name == "aksor" || name == "aksorplayer" || name == "anilibria" ||
+         name == "anilibriaplayer";
 }
 
 bool supportsVideo(std::string_view iframe) noexcept {

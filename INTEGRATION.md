@@ -253,7 +253,7 @@ out/Debug/tui/aniparser_tui "$XDG_RUNTIME_DIR/aniparser/ipc.sock"
 | `removePlanned`, `removeWatched`, `removeCompleted`, `removeDropped` | `anime_id`, `removed` и revision |
 | `isFavorite` | `anime_id`; ответ содержит boolean `value` |
 | `getStatus` | `anime_id`; ответ содержит integer `status` |
-| `getAnilibriaVideos` | `anime_id`; массив `episodes` с доступными `qualities` |
+| `getAnilibriaVideos` | `anime_id`; источник отключён, возвращается `ok:false` |
 | `getAnimeSaveData` | `save_data` (объект или `null`) |
 | `updateAnimeSaveData` | сохранённый `save_data` и `revision` |
 | `removeAnimeSaveData` | `anime_id`, `removed` |
@@ -440,24 +440,15 @@ watched, `3` для completed и `5` для dropped. Код `4` не испол�
 ```
 
 В группы входят только iframe плееров, которые поддержаны backend extractor.
-Сейчас поддержаны Kodik и Aksor. Episode URL — это iframe, а не прямая ссылка видео. Запрос
+Сейчас поддержан только Kodik. Episode URL — это iframe, а не прямая ссылка видео. Запрос
 `getVideoOptions` превращает iframe в доступные прямые потоки; разрешения —
 строки, например `"720"`. Видеопарсер вызывается синхронно в обработчике
 клиента; ответ может задержаться на время HTTP-запроса к соответствующему
 плееру.
 
-`getAnilibriaVideos` берёт alias из Anime-метаданных yani.tv и получает релиз
-AniLibria по alias. Ответ содержит `episodes` по возрастанию `ordinal`; у каждой
-серии есть массив `qualities` с доступными `{quality,url}` (`fhd`, `hd`, `sd`).
-Отсутствующие ссылки пропускаются. Ошибка возвращается как `ok:false`, `error`, HTTP `status` (ноль для
-сетевой ошибки) и `data` с дополнительными сведениями. Запрос синхронный и может выполнить
-запрос к yani.tv, затем к основному и резервному хостам AniLibria. Этот источник
-не добавляется в `anime.players`: TUI показывает AniLibria отдельно, если alias
-присутствует в `anime.remote_ids`. Например:
-
-```json
-{"id":26,"ok":true,"episodes":[{"ordinal":1,"name":"Эпизод 1","qualities":[{"quality":"fhd","url":"https://...m3u8"},{"quality":"hd","url":"https://...m3u8"}]}]}
-```
+Плееры AniLibria и Aksor отключены в Core. Для совместимости с прежними клиентами
+`getAnilibriaVideos` возвращает `ok:false` без сетевого запроса. Озвучка AniLibria
+внутри Kodik доступна, если её отдаёт источник.
 
 ## Данные для интерфейса
 
@@ -543,8 +534,7 @@ AniLibria по alias. Ответ содержит `episodes` по возраст
 5. Для запуска видео запросите `getVideoOptions` с `iframe_url` выбранной
    серии и передайте URL выбранного качества медиаплееру. `getVideo` с
    опущенным `quality` запрашивает `"720"`; при отсутствии этого качества
-   сервер может выбрать первый доступный поток. Для AniLibria выберите
-   серию по `ordinal` и качество прямо из ответа `getAnilibriaVideos`.
+   сервер может выбрать первый доступный поток.
    Учитывайте пустой список вариантов. Видеокоманды могут задержать
    обработку следующих команд на том же соединении.
 6. Возьмите позицию из `anime.save_data`, если запрашивали карточку с
@@ -623,7 +613,7 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
 ### Загрузка эпизодов для офлайн-просмотра
 
 `downloadVideos` принимает ID тайтла, имена плеера и озвучки из карточки и
-от 1 до 1000 строковых номеров эпизодов. Для AniLibria оба имени — `AniLibria`.
+от 1 до 1000 строковых номеров эпизодов. Запросы с плеером AniLibria или Aksor отклоняются до создания задания.
 
 ```json
 {"id":7,"method":"downloadVideos","anime_id":771,"player":"Плеер Kodik","dubber":"Озвучка AniLibria","episodes":["1","2"]}

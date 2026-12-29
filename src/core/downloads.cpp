@@ -136,9 +136,8 @@ struct Core::DownloadBatch {
   std::string player;
   std::string dubber;
   std::vector<std::string> episodes;
-  std::once_flag prepare_once, catalog_once;
+  std::once_flag prepare_once;
   yani::Result<yani::AnimeResult> anime;
-  yani::Result<nlohmann::json> catalog;
   std::string title;
 };
 
@@ -218,26 +217,14 @@ yani::Result<std::string> Core::download_episode(DownloadBatch &batch,
       return failure("Download path already occupied: " + file.string());
   }
   std::string url;
-  if (player == "AniLibria" && dubber == "AniLibria") {
-    std::call_once(batch.catalog_once,
-                   [&] { batch.catalog = yani::getAnilibriaVideos(anime_id); });
-    if (!batch.catalog) return std::unexpected(batch.catalog.error());
-    for (const auto &item : std::as_const(*batch.catalog).at("episodes"))
-      if (item.contains("ordinal") && item.at("ordinal").dump() == episode &&
-          !item.at("qualities").empty()) {
-        url = item.at("qualities").front().at("url").get<std::string>();
-        break;
-      }
-  } else {
-    for (const auto &video : batch.anime->videos) {
-      if (video.data.player != player || video.data.dubbing != dubber ||
-          video.number != episode || !yani::supportsVideo(video.iframe_url))
-        continue;
-      auto options = backend_.videoOptions(video.iframe_url);
-      if (!options) return std::unexpected(options.error());
-      if (!options->empty()) url = options->front().url;
-      break;
-    }
+  for (const auto &video : batch.anime->videos) {
+    if (video.data.player != player || video.data.dubbing != dubber ||
+        video.number != episode || !yani::supportsVideo(video.iframe_url))
+      continue;
+    auto options = backend_.videoOptions(video.iframe_url);
+    if (!options) return std::unexpected(options.error());
+    if (!options->empty()) url = options->front().url;
+    break;
   }
   if (url.empty()) return failure("No video for episode " + episode);
   fs::create_directories(file.parent_path());
@@ -283,6 +270,7 @@ Core::downloadVideos(std::int64_t anime_id,
       std::ranges::any_of(episodes, &std::string::empty))
     return failure(
         "Expected anime ID, player, dubber and 1 to 1000 episode numbers");
+  if (yani::isDisabledPlayer(player)) return failure("Video provider is disabled");
   if (save_manager_.dataDirectory().empty())
     return failure("No data directory configured");
 
@@ -362,7 +350,7 @@ void Core::run_download(const EpisodeKey &key, DownloadBatch &batch) {
                                         [this] { return stopping_downloads_; }))
           break;
       }
-      // A shared batch may have cached a failed metadata or catalog request.
+      // A shared batch may have cached a failed metadata request.
       DownloadBatch attempt{.anime_id = batch.anime_id,
                             .player = batch.player,
                             .dubber = batch.dubber,

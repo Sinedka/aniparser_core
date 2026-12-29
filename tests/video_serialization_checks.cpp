@@ -38,10 +38,16 @@ TEST(Video, AnimeSerialization) {
   };
   add_video("10", "//kodikplayer.com/season/1");
   add_video("2", "https://kodikplayer.com/season/2");
-  add_video("1", "https://kodikplayer.com/season/3", "Kodik", "Alt Dub");
+  add_video("1", "https://kodikplayer.com/season/3", "Kodik", "AniLibria");
   add_video("0", "https://unsupported.example/video");
 
+  anime.remote_ids.anilibria_alias = "example";
+  add_video("4", "//kodikplayer.com/season/4", "Aksor Player");
+  add_video("5", "//kodikplayer.com/season/5", "AniLibria");
+  add_video("6", "https://player.aksor.tv/video/abc");
+
   const auto serialized = Server::animeToJson(anime);
+  EXPECT_EQ(serialized.at("remote_ids").at("anilibria_alias"), "");
   const auto players = serialized.value("players", nlohmann::json::array());
   check("anime serialization removes legacy videos field",
         !serialized.contains("videos"));
@@ -61,9 +67,10 @@ TEST(Video, AnimeSerialization) {
         players.size() == 1 &&
             players[0]["dubbers"][0]["episodes"].size() == 2);
 }
-TEST(Video, AksorUrlsRequireSupportedHostAndVideoPath) {
-  EXPECT_TRUE(yani::supportsVideo("https://player.aksor.tv/video/abc-123"));
-  EXPECT_TRUE(yani::supportsVideo("//player.aksor.tv/video/abc_123?x=1"));
+TEST(Video, AksorIsDisabled) {
+  EXPECT_FALSE(yani::supportsVideo("https://player.aksor.tv/video/abc-123"));
+  EXPECT_FALSE(yani::supportsVideo("//player.aksor.tv/video/abc_123?x=1"));
+  EXPECT_FALSE(yani::getVideoOptions("https://player.aksor.tv/video/abc"));
   for (const auto* url :
        {"https://player.aksor.tv.example.org/video/abc",
         "https://player.aksor.tv/embed/abc", "https://player.aksor.tv/video/",

@@ -38,6 +38,34 @@ class IpcServerChecks : public testing::Test {
   std::string endpoint;
 };
 
+TEST_F(IpcServerChecks, DisabledPlayersAreRejectedBeforeQueuing) {
+  Core core(backend());
+  Server server(core);
+  IpcServer ipc(server, endpoint);
+  ASSERT_TRUE(ipc.start());
+  IpcClient client(2s);
+  ASSERT_TRUE(client.connect_to(endpoint));
+
+  const auto catalog = client.request("getAnilibriaVideos", {{"anime_id", 1}});
+  EXPECT_EQ(catalog.at("ok"), false);
+  EXPECT_EQ(catalog.at("error"), "AniLibria provider is disabled");
+  const auto options = client.request(
+      "getVideoOptions", {{"iframe", "https://player.aksor.tv/video/abc"}});
+  EXPECT_EQ(options.at("ok"), false);
+  EXPECT_EQ(options.at("error"), "No video extractor supports this iframe URL");
+  for (const auto* player :
+       {"AniLibria", "Aksor", "AKSOR Player", "aniLibria_player"}) {
+    const auto reply =
+        client.request("downloadVideos", {{"anime_id", 1},
+                                          {"player", player},
+                                          {"dubber", "AniLibria"},
+                                          {"episodes", Json::array({"1"})}});
+    EXPECT_EQ(reply.at("ok"), false) << player;
+    EXPECT_FALSE(reply.contains("job_id"));
+    EXPECT_EQ(reply.at("error"), "Video provider is disabled");
+  }
+}
+
 Json await_favorites_change(IpcClient &client, const Json &subscription_id) {
   const auto deadline = std::chrono::steady_clock::now() + 2s;
   do {

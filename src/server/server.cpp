@@ -196,11 +196,13 @@ nlohmann::json Server::animeSaveDataToJson(const Core::AnimeSaveData &data) {
 nlohmann::json Server::animeToJson(const yani::AnimeResult &anime) {
   nlohmann::json result = anime;
   result.erase("videos");
+  // Older clients use a nonempty alias to offer a separate AniLibria player.
+  result["remote_ids"]["anilibria_alias"] = "";
   result["players"] = nlohmann::json::array();
 
   for (const auto &video : anime.videos) {
     if (!yani::supportsVideo(video.iframe_url) || video.data.player.empty() ||
-        video.data.dubbing.empty())
+        yani::isDisabledPlayer(video.data.player) || video.data.dubbing.empty())
       continue;
 
     auto &players = result["players"];

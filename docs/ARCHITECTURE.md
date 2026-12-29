@@ -22,7 +22,6 @@
                                                            │ HTTP
                                                 ┌──────────▼───────────┐
                                                 │ API yani.tv / Kodik  │
-                                                │ AniLibria            │
                                                 └──────────────────────┘
 ```
 
@@ -30,7 +29,7 @@
 
 | Путь | Что в нём находится |
 | --- | --- |
-| `src/api/` | HTTP-клиент, JSON-модели сайта, Kodik/Aksor extractors и клиент AniLibria. |
+| `src/api/` | HTTP-клиент, JSON-модели сайта, обработчик Kodik. |
 | `src/api/types.hpp` | Типы запросов API, включая `SearchInput`; отдельной `common`-цели нет. |
 | `src/core/` | Anime, Search/Feed, история/избранное/статусы и пул фоновых задач. |
 | `src/core/cache/` | AnimeCache, общий `AnimeCollection`, модели состояния и SaveManager; CMake-цель `aniparser_cache`. |
@@ -85,12 +84,9 @@ players[] → dubbers[] → episodes[]
 Это преобразование относится к IPC-сериализации; API-модель в `src/api/`
 остаётся с полем `videos`.
 
-AniLibria загружается отдельным IPC-методом `getAnilibriaVideos(anime_id)`:
-TUI не смешивает его серии с `players` из Anime JSON. При построении списка
-источников оно добавляет AniLibria, если в Anime есть
-`remote_ids.anilibria_alias`; после выбора запрашивает прямые HLS-ссылки всех
-серий и показывает доступные качества для копирования. Сам AniLibria-вызов
-синхронно обращается к API и не использует Anime-кэш Core.
+Core исключает плееры Aksor и AniLibria из списка источников и очереди загрузок.
+В IPC поле `remote_ids.anilibria_alias` остаётся пустым, чтобы старые клиенты
+не добавляли отдельный плеер. Фильтр не затрагивает названия озвучек.
 
 ## Почему кэш находится в Core
 

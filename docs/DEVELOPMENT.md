@@ -95,10 +95,8 @@ Unix и Windows transports должны сохранять один wire format.
   `search.updated`/`feed.updated` с `ok:false`, `error`, `status`.
 - Anime IPC преобразует `videos` в `players`; внешняя API модель при этом не
   меняется.
-- Kodik и Aksor зарегистрированы в video extractor registry. AniLibria вызывается
-  отдельно через `getAnilibriaVideos(anime_id)`: метод читает alias из Anime-данных
-  и возвращает эпизоды с доступными HLS-ссылками. TUI показывает AniLibria как
-  дополнительный источник рядом с iframe-плеерами.
+- Реестр видео содержит только Kodik. Исходники Aksor и AniLibria сохранены,
+  но исключены из сборки. Совместимый вызов `getAnilibriaVideos` возвращает ошибку.
 - Wire protocol имеет версию 4. Если существующие сообщения станут
   несовместимы для клиента, измените `protocol` в общем обработчике
   `hello`, проверку версии у клиентов и документацию.

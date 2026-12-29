@@ -25,6 +25,7 @@ class VideoExtractor {
 Result<std::vector<VideoQuality>> getVideoOptions(std::string_view iframe);
 Result<std::string> getVideo(std::string_view iframe,
                              std::string_view quality = "720");
+bool isDisabledPlayer(std::string_view player);
 bool supportsVideo(std::string_view iframe) noexcept;
 
 } // namespace yani

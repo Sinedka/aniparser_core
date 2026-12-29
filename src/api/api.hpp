@@ -39,8 +39,7 @@ Result<std::vector<CatalogGenre>> getGenres();
 
 Result<FeedResponse> getFeed();
 
-// Resolve the AniLibria alias stored in yani.tv Anime metadata and return its
-// sorted episodes with available HLS qualities.
+// Compatibility entry point for older clients. Always returns a disabled error.
 Result<nlohmann::json> getAnilibriaVideos(std::int64_t anime_id);
 
 Result<nlohmann::json> get(std::string_view path,
