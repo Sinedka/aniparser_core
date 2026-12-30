@@ -103,7 +103,7 @@ std::string AccountManager::email() const {
   return session.is_null() ? "" : session.at("email").get<std::string>();
 }
 J AccountManager::post(std::string path, const J &data, bool authenticated) {
-  std::string base = "https://164.92.150.21:9443";
+  std::string base = "https://sync.aniparser.site";
 #ifdef ANIPARSER_SYNC_TEST
   if (auto url = std::getenv("ANIPARSER_SYNC_TEST_URL")) base = url;
 #endif

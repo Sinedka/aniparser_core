@@ -1,5 +1,5 @@
 {
-  "origin": "https://sync.example.org",
+  "origin": "https://sync.aniparser.site",
   "sender": "accounts@example.org",
   "smtp": {
     "enabled": true, "host": "smtp.example.org", "port": 465,

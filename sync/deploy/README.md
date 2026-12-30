@@ -1,11 +1,29 @@
 # Эксплуатация aniparser-sync
 
-На VPS nginx принимает HTTPS на 9443 и передаёт ограниченный набор запросов
-PocketBase по 127.0.0.1:18091. Конфигурация находится в отдельном файле
-/etc/nginx/conf.d/aniparser-sync.conf. Порты 443 и 8443 заняты существующими
-сервисами. Используется сертификат для IP из /etc/letsencrypt/live/core-mobile.
-Продление выполняет core-mobile-renew.timer. Контролируйте дату окончания
-сертификата снаружи, включая результат перезагрузки nginx.
+Основной API работает на https://sync.aniparser.site через nginx на 443.
+Старые версии используют https://164.92.150.21:9443. Оба адреса ведут на
+127.0.0.1:18091 с общим набором маршрутов и лимитами. Сайт по умолчанию
+на 443 и сервис на 8443 остаются за CORE. Для проверки используйте
+/api/health. Корень сайта возвращает 404.
+
+## Сертификат и nginx
+
+1. Проверьте A-запись sync.aniparser.site и доступность TCP 80 и 443.
+   Создайте /var/www/aniparser-sync/.well-known/acme-challenge с правами
+   0755. Установите aniparser-acme.conf в /etc/nginx/conf.d и примените
+   через `nginx -t && systemctl reload nginx`.
+2. Выпустите сертификат командой
+   `/opt/core-certbot/bin/certbot certonly --webroot -w /var/www/aniparser-sync --cert-name aniparser-sync -d sync.aniparser.site`.
+3. Установите aniparser-sync-routes.inc в /etc/nginx/snippets и
+   aniparser-sync.conf в /etc/nginx/conf.d. На этом VPS для старого IP
+   используется сертификат core-mobile с отдельным core-mobile-renew.timer.
+   Проверьте nginx и примените конфигурацию без остановки.
+4. Установите aniparser-sync-renew.service и aniparser-sync-renew.timer
+   в /etc/systemd/system. Выполните `systemctl daemon-reload`,
+   `systemctl enable --now aniparser-sync-renew.timer` и
+   `/opt/core-certbot/bin/certbot renew --cert-name aniparser-sync --dry-run`.
+   Таймер проверяет сертификат дважды в сутки. После продления nginx
+   перечитывает конфигурацию. Проверяйте срок действия снаружи на обоих адресах.
 
 ## Проверка и обновление
 
@@ -33,7 +51,7 @@ PocketBase по 127.0.0.1:18091. Конфигурация находится в 
    создайте первую копию БД. Установите конфигурацию из этого каталога, проверьте
    `nginx -t` и только при успехе выполните `systemctl reload nginx`.
    При ошибке проверки верните сохранённый конфиг. Повторите проверки сервисов.
-6. Проверьте `curl -fsS https://164.92.150.21:9443/api/health` и страницу
+6. Проверьте `curl -fsS https://sync.aniparser.site/api/health`, старый адрес на 9443 и страницу
    /_/. Внешний доступ к панели и API администраторов закрыт. В nginx
    установлены лимиты на IP, для аккаунтов 12 запросов в минуту с кратким
    всплеском до 12, для обмена 6 в секунду с запасом на пакетную миграцию.
@@ -50,7 +68,7 @@ PocketBase по 127.0.0.1:18091. Конфигурация находится в 
 чтобы приглашение первичной настройки не попало в журнал.
 
 В панели задайте параметры SMTP, адрес отправителя и App URL
-https://164.92.150.21:9443. Проверьте доставку тестового письма, подтверждение
+https://sync.aniparser.site. Проверьте доставку тестового письма, подтверждение
 почты и сброс пароля. До включения SMTP Core сообщает о недоступности почты.
 Публичный маршрут /_/ отдаёт только confirm.html. Токен во фрагменте ссылки
 не отправляется в access log. При смене адреса обновите App URL, nginx,
@@ -85,13 +103,13 @@ receipts и devices. Сервис ограничен 288 МиБ памяти и 
    те же разрешённые пути nginx, включая /oauth/callback, /_/ и обработчики
    подтверждения. Не записывайте параметры callback в журналы прокси.
 2. Создайте OAuth Web client в Google и при необходимости OAuth App в GitHub.
-   Укажите точный адрес возврата `https://<домен>/oauth/callback` с портом,
+   Укажите точный адрес возврата `https://sync.aniparser.site/oauth/callback` с портом,
    если он нестандартный. Google не принимает публичный IP вместо домена.
 3. Подготовьте /etc/aniparser-sync/providers.json (root, 0600, каталог 0700)
    по образцу providers.example.json. Задайте origin без завершающего слеша.
    В oauth оставьте только настроенные провайдеры. Для почты укажите sender,
-   SMTP-хост, порт, TLS и отдельный пароль. Для одной почты можно использовать
-   текущий HTTPS origin на IP. Не передавайте секреты через аргументы команд.
+   SMTP-хост, порт, TLS и отдельный пароль. Сохраните origin https://sync.aniparser.site
+   и при настройке только почты. Не передавайте секреты через аргументы команд.
 4. Установите providers.conf в /etc/systemd/system/aniparser-sync.service.d/.
    Выполните `systemctl daemon-reload` и `systemctl restart aniparser-sync`.
    Пропущенные секции сохраняют настройки PocketBase. Для отключения OAuth
