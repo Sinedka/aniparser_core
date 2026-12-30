@@ -32,6 +32,8 @@ class UserStorage {
   void saveSettings(const J &);
   void select(std::string profile, bool merge);
   J batch();
+  J profile();
+  void cacheProfile(const J &profile);
   bool hasPending();
   void saveProgress(const aniparser::AnimeSaveData &);
   bool accept(const J &sent, const J &reply);

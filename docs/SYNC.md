@@ -2,7 +2,7 @@
 
 Сервер доступен по адресу [https://164.92.150.21:9443/api/health](https://164.92.150.21:9443/api/health).
 Клиенты используют локальный IPC v4. HTTP-запросы выполняет C++23 Core.
-Без входа Core работает с локальной библиотекой и не обращается к сервису синхронизации.
+Без входа Core работает с локальной библиотекой без фонового обмена записями. Экран входа может запросить доступные способы авторизации.
 
 ## IPC v4
 
@@ -14,6 +14,10 @@
 | Метод | Поля и поведение |
 |---|---|
 | register, login | email, password (8–72 байта), merge (по умолчанию true). Регистрация включает вход. |
+| getAuthProviders | Возвращает account.providers (google, github) и account.smtp |
+| beginOAuth | provider. Откройте account.url в системном браузере |
+| finishOAuth | code, state из callback и необязательный merge. Вход или создание аккаунта |
+| updateProfile | Объект profile целиком с последней revision. Нужна сеть |
 | getAccount | Последний локальный снимок, без HTTP |
 | syncNow | Немедленная попытка. Проверяйте account.status даже при ok:true. |
 | subscribeSync | Снимок и последующие sync.updated с исходным id |
@@ -147,3 +151,36 @@ out/server serve --http=127.0.0.1:18091 --dir=out/pbtest
 `bash tests/sync_local.sh`. Нужны dbus-run-session, gnome-keyring-daemon,
 curl и Python 3. Скрипт изолирует связку ключей и БД под out/. Для другой
 сборки можно передать `--build out/ChecksSan`.
+
+## Профиль и внешние провайдеры
+
+Пример первого сохранения через IPC
+
+```json
+{"id":50,"method":"updateProfile","profile":{"username":"viewer_1","display_name":"Александр","avatar":"","revision":0}}
+```
+
+POST /api/ani/profile принимает содержимое profile с Authorization и X-Session.
+Сервер выбирает владельца из сессии. Имя пользователя уникально без учёта
+регистра, хранится в нижнем регистре и содержит 3–24 символа a–z, 0–9 и _.
+Отображаемое имя занимает 1–48 символов Unicode. avatar содержит квадратный
+JPEG в Base64 без префикса, до 512 × 512 и 180000 символов. Пустая строка
+удаляет фото. Сервер перекодирует JPEG без метаданных. При 409 выберите
+другое имя, при 412 обновите данные через syncNow и повторите редактирование.
+
+В user_profiles первичный ключ owner ссылается на users.id. Остальные
+столбцы соответствуют полям примера. Каждое сохранение увеличивает revision.
+POST /api/ani/v1 принимает profile_revision и возвращает изменившийся профиль.
+Core держит локальную копию в profile_cache (SQLite v2) отдельно для каждого
+пользователя. Подписчики получают account.profile.
+
+POST /api/ani/providers принимает {} для списка или {"provider":"google"}
+для начала входа. Core хранит state и PKCE verifier в памяти до пяти минут.
+Следующий beginOAuth заменяет предыдущую попытку. После проверки state
+Core однократно отправляет code, codeVerifier, redirectURL и provider в
+/api/collections/users/auth-with-oauth2. Не журналируйте URL и код возврата.
+PocketBase запрашивает подтверждённую почту, возвращает сессию устройства.
+Для проверки с локальными SMTP и OAuth выполните из корня
+`python3 tests/providers_local.py` после сборки out/server. В изолированной
+сессии Secret Service с тестовой сборкой out/Debug задайте ANI_TEST_CORE=1
+для проверки IPC, неверного state и повторного callback.

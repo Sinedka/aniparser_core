@@ -108,9 +108,17 @@ try:
     play(a, 50)
     a('updateAppSettings', settings={'player': {'speed': 1.5, 'bufferSeconds': 90}})
     assert a('register', **creds)['account']['status'] == 'synced'
+    handle = 'viewer_'+secrets.token_hex(4)
+    profile = dict(username=handle.upper(), display_name='Зритель', avatar='', revision=0)
+    saved = a('updateProfile', profile=profile)['account']['profile']
+    assert saved['username'] == handle and saved['revision'] == 1
+    assert instances['a'][1].request('updateProfile', profile=profile)['status'] == 412
     b('addFavorite', anime_id=9)
     b('login', **creds)
     assert progress(b) == progress(a)
+    assert b('getAccount')['account']['profile'] == saved
+    assert instances['b'][1].request('updateProfile',profile={**saved,'avatar':'xxx'})['status'] == 400
+    print('PASS profile sync, username normalization and stale update rejection')
     for n in (100, 163, 228, 239):
         assert b('isFavorite', anime_id=n)['value']
     assert [len(batch) for batch, ack in sent[:2]] == [64, 64]
@@ -159,6 +167,7 @@ try:
     a = start('a')
     sync(a)
     assert sent[-1] == sent[-2]
+    assert a('getAccount')['account']['profile'] == saved
     sync(b)
     assert progress(b)['episode'] == '3'
     print('PASS crash after server commit, identical operation and revision on replay')
@@ -166,6 +175,8 @@ try:
     b('logout')
     time.sleep(3.1)  # PocketBase limits password logins to two per three seconds.
     b('register', **other)
+    assert b('getAccount')['account']['profile'] == {}
+    assert instances['b'][1].request('updateProfile',profile=profile)['status'] == 409
     assert progress(b) is None and not b('isFavorite', anime_id=9)['value']
     play(b, 999)
     sync(b)

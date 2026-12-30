@@ -178,7 +178,9 @@ void process(Server &server,
                method == "logout" || method == "getAccount" ||
                method == "syncNow" || method == "revokeDevice" ||
                method == "requestPasswordReset" ||
-               method == "requestVerification") {
+               method == "requestVerification" ||
+               method == "getAuthProviders" || method == "beginOAuth" ||
+               method == "finishOAuth" || method == "updateProfile") {
       try {
         auto reply = ok(id);
         reply["account"] = server.accountCommand(request);

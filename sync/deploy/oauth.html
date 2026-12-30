@@ -1,0 +1,16 @@
+<!doctype html><html lang="ru"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Вход в AniParser</title>
+<style>body{font:18px system-ui;max-width:24em;margin:12vh auto;padding:1em;background:#0b0b0b;color:#f5f5f5}a:not([hidden]){display:block;text-align:center;background:#1ed760;color:#101010;text-decoration:none;padding:.9em;border-radius:1em}</style>
+<h1>AniParser</h1><p>Вход отменён. Вернитесь в приложение.</p><a hidden>Вернуться в AniParser</a>
+<script>
+const q=new URLSearchParams(location.search), code=q.get('code'), state=q.get('state');
+history.replaceState(null,'','/oauth/callback');
+const link=document.querySelector('a');
+if(code && code.length<=4096 && /^[a-zA-Z0-9]{40}$/.test(state)){
+ document.querySelector('p').textContent='Завершите вход в приложении на этом устройстве.';
+ link.href='intent://callback?'+new URLSearchParams({code,state})+'#Intent;scheme=aniparser-auth;package=ru.aniparser.aniparser_mobile;launchFlags=0x24000000;end';
+ link.hidden=false;
+}
+</script></html>

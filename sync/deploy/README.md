@@ -23,7 +23,7 @@ PocketBase по 127.0.0.1:18091. Конфигурация находится в 
    Передавайте бинарник по SSH. Сверяйте SHA-256 до установки.
 4. Для новой установки создайте системную группу и пользователя aniparser-sync
    без shell с домашним каталогом /var/lib/aniparser-sync. Установите
-   /opt/aniparser-sync/server (root, 0755), backup.py и confirm.html (root,
+   /opt/aniparser-sync/server (root, 0755), backup.py, oauth.html и confirm.html (root,
    0644). Создайте /var/backups/aniparser-sync (root, 0700). Установите файлы
    .service и .timer в /etc/systemd/system, выполните `systemctl daemon-reload`
    и `systemctl enable --now aniparser-sync aniparser-sync-backup.timer`.
@@ -77,3 +77,27 @@ aniparser-sync, сохраните текущий каталог целиком 
 Контролируйте `systemctl show aniparser-sync -p MemoryCurrent -p NRestarts`,
 `journalctl -u aniparser-sync -u aniparser-sync-backup` и рост entries,
 receipts и devices. Сервис ограничен 288 МиБ памяти и 70% одного CPU.
+
+## Настройка Google, GitHub и почты через systemd
+
+1. Подготовьте DNS и сертификат для отдельного имени сервиса. Сохраните
+   работающий адрес API для старых клиентов. На новом HTTPS-адресе откройте
+   те же разрешённые пути nginx, включая /oauth/callback, /_/ и обработчики
+   подтверждения. Не записывайте параметры callback в журналы прокси.
+2. Создайте OAuth Web client в Google и при необходимости OAuth App в GitHub.
+   Укажите точный адрес возврата `https://<домен>/oauth/callback` с портом,
+   если он нестандартный. Google не принимает публичный IP вместо домена.
+3. Подготовьте /etc/aniparser-sync/providers.json (root, 0600, каталог 0700)
+   по образцу providers.example.json. Задайте origin без завершающего слеша.
+   В oauth оставьте только настроенные провайдеры. Для почты укажите sender,
+   SMTP-хост, порт, TLS и отдельный пароль. Для одной почты можно использовать
+   текущий HTTPS origin на IP. Не передавайте секреты через аргументы команд.
+4. Установите providers.conf в /etc/systemd/system/aniparser-sync.service.d/.
+   Выполните `systemctl daemon-reload` и `systemctl restart aniparser-sync`.
+   Пропущенные секции сохраняют настройки PocketBase. Для отключения OAuth
+   задайте пустой массив oauth, для SMTP выставьте smtp.enabled в false.
+   БД и резервные копии содержат конфиденциальную конфигурацию.
+5. Проверьте POST /api/ani/providers с JSON {}. Проверьте реальную доставку,
+   переход по ссылкам и возврат из браузера с тестовым аккаунтом Android.
+   Смена origin для callback не требует смены адреса API клиента, пока старый
+   адрес продолжает обслуживаться.

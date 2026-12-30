@@ -49,8 +49,8 @@ static std::string vault(const std::string &key, const std::string* value) {
   return result;
 }
 #elif defined(_WIN32)
-#include <windows.h>
 #include <wincred.h>
+#include <windows.h>
 constexpr auto platform = "Windows";
 static std::string vault(const std::string &key, const std::string* value) {
   std::string name = "AniParser:" + key;
@@ -134,6 +134,10 @@ void AccountManager::login(const J &input, bool signup) {
                              {"passwordConfirm", password}});
   auto auth = post(users + "auth-with-password",
                    {{"identity", email}, {"password", password}});
+  storeLogin(auth);
+}
+void AccountManager::storeLogin(const J &auth) {
+  pending = nullptr;
   J next = {{"id", auth.at("record").at("id")},
             {"email", auth.at("record").at("email")},
             {"token", auth.at("token")},
@@ -150,6 +154,45 @@ void AccountManager::login(const J &input, bool signup) {
     locked();
   }
   session = std::move(next);
+}
+J AccountManager::providers() {
+  auto result = post("/api/ani/providers", J::object());
+  return {{"providers", result.at("providers")}, {"smtp", result.at("smtp")}};
+}
+J AccountManager::beginOAuth(const std::string &provider) {
+  if (!session.is_null()) throw AccountError(409, "Sign out first");
+  if (provider != "google" && provider != "github")
+    throw AccountError(400, "Invalid provider");
+  pending = post("/api/ani/providers", {{"provider", provider}});
+  auto url = pending.at("url").get<std::string>();
+  if (!url.starts_with(provider == "google" ? "https://accounts.google.com/"
+                                            : "https://github.com/"))
+    throw AccountError(400, "Invalid authorization URL");
+  deadline = std::chrono::steady_clock::now() + std::chrono::minutes(5);
+  return {{"url", url}};
+}
+void AccountManager::finishOAuth(const J &input) {
+  if (!session.is_null() || pending.is_null() ||
+      std::chrono::steady_clock::now() > deadline ||
+      input.at("state") != pending.at("state"))
+    throw AccountError(400, "Invalid authorization state");
+  auto code = input.at("code").get<std::string>();
+  if (code.empty() || code.size() > 4096)
+    throw AccountError(400, "Invalid authorization code");
+  auto body = std::exchange(pending, J(nullptr));
+  body.erase("url");
+  body.erase("state");
+  body["code"] = code;
+  storeLogin(post(users + "auth-with-oauth2", body));
+}
+J AccountManager::updateProfile(const J &input) {
+  if (session.is_null()) throw AccountError(401, "Sign in first");
+  return post("/api/ani/profile",
+              {{"username", input.at("username")},
+               {"display_name", input.at("display_name")},
+               {"avatar", input.at("avatar")},
+               {"revision", input.at("revision")}},
+              true);
 }
 void AccountManager::logout() {
   std::string empty;

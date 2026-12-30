@@ -1,4 +1,5 @@
 """Black-box ownership and transaction checks. Use disposable accounts only."""
+import base64
 import json
 import secrets
 import sys
@@ -32,6 +33,18 @@ def account():
 a, ha = account()
 b, hb = account()
 path = '/api/ani/v1'
+# 2x2 JPEG with a marker after the end of the image.
+avatar = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAMCAgICAgMCAgIDAwMDBAYEBAQEBAgGBgUGCQgKCgkICQkKDA8MCgsOCwkJDRENDg8QEBEQCgwSExIQEw8QEBD/wAALCAACAAIBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AKp//2XByaXZhdGUtbWV0YWRhdGE="
+profile = dict(owner=b, username='u_'+secrets.token_hex(7), display_name='Viewer', avatar=avatar, revision=0)
+endpoint = '/api/ani/profile'
+call(endpoint, profile, {**hb, 'X-Session': ha['X-Session']}, 401)
+saved = call(endpoint, profile, ha)
+pixels = base64.b64decode(saved['avatar'], validate=True)
+assert pixels.startswith(b'\xff\xd8') and b'private-metadata' not in pixels
+assert call(path, {}, ha)['profile'] == saved
+assert not call(path, dict(owner=a), hb).get('profile')
+assert call(endpoint, dict(profile, revision=1, avatar=''), ha)['avatar'] == ''
+print('PASS avatar upload, metadata removal, owner isolation and removal')
 op = dict(id=secrets.token_hex(16), key='f:8', value=True, base=0)
 first = call(path, dict(ops=[op]), ha)
 assert first['changes'] == first['ack']

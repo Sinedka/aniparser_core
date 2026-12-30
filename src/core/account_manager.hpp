@@ -1,6 +1,7 @@
 #pragma once
 #include <nlohmann/json.hpp>
 
+#include <chrono>
 #include <filesystem>
 #include <stdexcept>
 struct AccountError : std::runtime_error {
@@ -13,6 +14,9 @@ class AccountManager {
   using J = nlohmann::json;
   std::string key;
   J session;
+  J pending;
+  std::chrono::steady_clock::time_point deadline{};
+  void storeLogin(const J &auth);
   J post(std::string path, const J &data, bool authenticated = false);
 
   public:
@@ -20,6 +24,10 @@ class AccountManager {
   std::string profile() const;
   std::string email() const;
   void login(const J &input, bool signup);
+  J providers();
+  J beginOAuth(const std::string &provider);
+  void finishOAuth(const J &);
+  J updateProfile(const J &);
   void logout();
   void mail(std::string email, bool verify);
   J exchange(const J &batch);

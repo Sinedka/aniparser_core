@@ -75,7 +75,7 @@ UserStorage::UserStorage(const std::filesystem::path &path) {
     query("PRAGMA synchronous=FULL");
     transaction([&] {
       auto version = query("PRAGMA user_version")[0][0].get<int>();
-      if (version > 1) throw std::runtime_error("unsupported schema");
+      if (version > 2) throw std::runtime_error("unsupported schema");
       if (!version) {
         query("CREATE TABLE profiles(u TEXT PRIMARY KEY,cursor INTEGER DEFAULT "
               "0,last INTEGER DEFAULT 0,history INTEGER DEFAULT 0,settings "
@@ -87,6 +87,11 @@ UserStorage::UserStorage(const std::filesystem::path &path) {
               "TEXT,k TEXT,v TEXT,base INTEGER,id TEXT UNIQUE,flight INTEGER "
               "DEFAULT 0, UNIQUE(u,k,flight))");
         query("PRAGMA user_version=1");
+      }
+      if (version < 2) {
+        query("CREATE TABLE profile_cache(u TEXT PRIMARY KEY,document TEXT NOT "
+              "NULL)");
+        query("PRAGMA user_version=2");
       }
     });
   } catch (...) {
@@ -255,6 +260,17 @@ void UserStorage::saveProgress(const aniparser::AnimeSaveData &p) {
             .empty())
       put(k, v);
   });
+}
+J UserStorage::profile() {
+  std::lock_guard l(mutex);
+  auto rows = query("SELECT document FROM profile_cache WHERE u=?", {user});
+  if (rows.empty()) return J::object();
+  return J::parse(rows[0][0].get<std::string>());
+}
+void UserStorage::cacheProfile(const J &profile) {
+  std::lock_guard l(mutex);
+  query("INSERT OR REPLACE INTO profile_cache(u,document) VALUES(?,?)",
+        {user, profile.dump()});
 }
 J UserStorage::batch() {
   std::lock_guard l(mutex);

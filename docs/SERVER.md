@@ -128,3 +128,5 @@ worker соединения. Детали распознавания и прео
 [Контракт IPC v4, схема БД и эксплуатация](SYNC.md). Методы register,
 login, getAccount, syncNow, subscribeSync, unsubscribeSync, revokeDevice и logout
 доступны через общий протокол. Для сборки нужны SQLite3 и на Linux libsecret-1.
+
+Методы IPC v4 `getAuthProviders`, `beginOAuth`, `finishOAuth` и `updateProfile` описаны в [контракте аккаунтов](SYNC.md).

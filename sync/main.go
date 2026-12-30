@@ -25,9 +25,10 @@ type Op struct {
 	Value json.RawMessage `json:"value"`
 }
 type Batch struct {
-	Cursor int64  `json:"cursor"`
-	Ops    []Op   `json:"ops"`
-	Revoke string `json:"revoke"`
+	ProfileRevision int64  `json:"profile_revision"`
+	Cursor          int64  `json:"cursor"`
+	Ops             []Op   `json:"ops"`
+	Revoke          string `json:"revoke"`
 }
 type Row struct {
 	Key  string `db:"k" json:"key"`
@@ -75,7 +76,7 @@ func migrate(app core.App) error {
 	return app.Save(app.Settings())
 }
 func login(e *core.RecordAuthRequestEvent) error {
-	if !strings.HasSuffix(e.Request.URL.Path, "/auth-with-password") {
+	if !strings.HasSuffix(e.Request.URL.Path, "/auth-with-password") && !strings.HasSuffix(e.Request.URL.Path, "/auth-with-oauth2") {
 		return e.Next()
 	}
 	name := e.Request.Header.Get("X-Device")
@@ -219,6 +220,7 @@ func exchange(e *core.RequestEvent) error {
 	ack := []Row{}
 	changes := []Row{}
 	devices := []Device{}
+	var profile *Profile
 	denied := errors.New("expired session")
 	err := e.App.RunInTransaction(func(tx core.App) error {
 		p := dbx.Params{"u": u, "s": digest(e.Request.Header.Get("X-Session")), "t": time.Now().Unix(), "c": b.Cursor, "id": b.Revoke}
@@ -244,6 +246,17 @@ func exchange(e *core.RequestEvent) error {
 		if err = tx.DB().NewQuery("SELECT k,rev,data FROM entries WHERE owner={:u} AND rev>{:c} ORDER BY rev LIMIT 128").Bind(p).All(&changes); err != nil {
 			return err
 		}
+		var rev int64
+		if err = tx.DB().NewQuery("SELECT coalesce(max(revision),0) FROM user_profiles WHERE owner={:u}").Bind(p).Row(&rev); err != nil {
+			return err
+		}
+		if rev != b.ProfileRevision {
+			v, err := readProfile(tx, u)
+			if err != nil {
+				return err
+			}
+			profile = &v
+		}
 		return tx.DB().NewQuery("SELECT id,name,seen,secret={:s} AS current FROM devices WHERE owner={:u} AND expires>{:t} ORDER BY seen DESC").Bind(p).All(&devices)
 	})
 	if err == denied {
@@ -252,13 +265,27 @@ func exchange(e *core.RequestEvent) error {
 	if err != nil {
 		return err
 	}
-	return e.JSON(200, map[string]any{"ack": ack, "changes": changes, "devices": devices, "verified": e.Auth.Verified(), "smtp": e.App.Settings().SMTP.Enabled})
+	return e.JSON(200, map[string]any{"profile": profile, "ack": ack, "changes": changes, "devices": devices, "verified": e.Auth.Verified(), "smtp": e.App.Settings().SMTP.Enabled})
 }
 func main() {
 	core.AppMigrations.Register(migrate, nil, "1798600000_sync_v1.go")
+	core.AppMigrations.Register(migrateProfiles, nil, "1798600001_profiles.go")
 	app := pocketbase.New()
 	app.OnRecordAuthRequest("users").BindFunc(login)
+	app.OnRecordAuthWithOAuth2Request("users").BindFunc(func(e *core.RecordAuthWithOAuth2RequestEvent) error {
+		if e.Auth != nil || e.OAuth2User.Email == "" || (e.ProviderName != "google" && e.ProviderName != "github") {
+			return e.ForbiddenError("Verified provider email required", nil)
+		}
+		e.CreateData = nil
+		e.OAuth2User.AvatarURL = ""
+		return e.Next()
+	})
 	app.OnServe().BindFunc(func(e *core.ServeEvent) error {
+		if err := configure(e.App); err != nil {
+			return err
+		}
+		e.Router.POST("/api/ani/providers", providers)
+		e.Router.POST("/api/ani/profile", updateProfile).Bind(apis.RequireAuth("users"))
 		e.Router.POST("/api/ani/mail", func(r *core.RequestEvent) error {
 			return r.JSON(200, map[string]bool{"enabled": r.App.Settings().SMTP.Enabled})
 		})

@@ -87,12 +87,18 @@ void SyncEngine::switchProfile(bool merge) {
   core.reload_profile();
   ++remoteRevision;
   state = J::object();
+  state["profile"] = db.profile();
 }
 void SyncEngine::exchange(std::string revoke) {
   for (int i = 0; i < 32; ++i) {
     auto body = db.batch();
     body["revoke"] = std::exchange(revoke, {});
+    body["profile_revision"] = state.at("profile").value("revision", 0LL);
     auto response = account.exchange(body);
+    if (response.contains("profile") && response.at("profile").is_object()) {
+      db.cacheProfile(response.at("profile"));
+      state["profile"] = response.at("profile");
+    }
     {
       std::scoped_lock lock(core.collection_save_mutex_,
                             core.settings_save_mutex_);
@@ -120,7 +126,16 @@ J SyncEngine::command(const J &input) {
   }
   std::unique_lock lock(operation);
   try {
-    if (method == "requestPasswordReset" || method == "requestVerification") {
+    if (method == "getAuthProviders") return account.providers();
+    if (method == "beginOAuth")
+      return account.beginOAuth(input.at("provider").get<std::string>());
+    if (method == "updateProfile") {
+      auto profile = account.updateProfile(input.at("profile"));
+      db.cacheProfile(profile);
+      state["profile"] = profile;
+      publish(state.value("status", "synced"));
+    } else if (method == "requestPasswordReset" ||
+               method == "requestVerification") {
       bool verify = method == "requestVerification";
       auto address =
           verify ? account.email() : input.at("email").get<std::string>();
@@ -138,10 +153,12 @@ J SyncEngine::command(const J &input) {
           (!input.contains("device") || !input["device"].is_string() ||
            input["device"].get<std::string>().size() != 26))
         throw AccountError(400, "Invalid device");
-      if (method == "register" || method == "login") {
+      if (method == "register" || method == "login" ||
+          method == "finishOAuth") {
         if (input.contains("merge") && !input.at("merge").is_boolean())
           throw AccountError(400, "Invalid merge flag");
-        account.login(input, method == "register");
+        if (method == "finishOAuth") account.finishOAuth(input);
+        else account.login(input, method == "register");
         try {
           switchProfile(input.value("merge", true));
         } catch (...) {
