@@ -26,3 +26,6 @@ with closing(sqlite3.connect('file:/var/lib/aniparser-sync/data.db?mode=ro', uri
 tmp.rename(tmp.with_suffix('.db'))
 for old in sorted(root.glob('data-????????T????????????Z.db'))[:-14]:
     old.unlink()
+# The owner panel only needs the timestamp of a completed, verified snapshot.
+os.setuid(pwd.getpwnam('aniparser-sync').pw_uid)
+Path('/var/lib/aniparser-sync/backup.ok').touch()

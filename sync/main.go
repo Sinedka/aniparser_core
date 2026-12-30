@@ -85,9 +85,12 @@ func login(e *core.RecordAuthRequestEvent) error {
 	}
 	secret := rand.Text()
 	now := time.Now().Unix()
-	_, err := e.App.DB().NewQuery("INSERT INTO devices VALUES({:id},{:u},{:s},{:n},{:t},{:x})").Bind(dbx.Params{"id": rand.Text(), "u": e.Record.Id, "s": digest(secret), "n": name, "t": now, "x": now + 90*86400}).Execute()
+	res, err := e.App.DB().NewQuery("INSERT INTO devices SELECT {:id},{:u},{:s},{:n},{:t},{:x} WHERE NOT EXISTS (SELECT 1 FROM blocked_accounts WHERE owner={:u})").Bind(dbx.Params{"id": rand.Text(), "u": e.Record.Id, "s": digest(secret), "n": name, "t": now, "x": now + 90*86400}).Execute()
 	if err != nil {
 		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return e.ForbiddenError("Account disabled", nil)
 	}
 	e.Meta = map[string]string{"session": secret}
 	return e.Next()
@@ -270,6 +273,7 @@ func exchange(e *core.RequestEvent) error {
 func main() {
 	core.AppMigrations.Register(migrate, nil, "1798600000_sync_v1.go")
 	core.AppMigrations.Register(migrateProfiles, nil, "1798600001_profiles.go")
+	core.AppMigrations.Register(migratePanel, nil, "1798600002_panel.go")
 	app := pocketbase.New()
 	app.OnRecordAuthRequest("users").BindFunc(login)
 	app.OnRecordAuthWithOAuth2Request("users").BindFunc(func(e *core.RecordAuthWithOAuth2RequestEvent) error {
@@ -282,6 +286,9 @@ func main() {
 	})
 	app.OnServe().BindFunc(func(e *core.ServeEvent) error {
 		if err := configure(e.App); err != nil {
+			return err
+		}
+		if err := mountPanel(e); err != nil {
 			return err
 		}
 		e.Router.POST("/api/ani/providers", providers)
