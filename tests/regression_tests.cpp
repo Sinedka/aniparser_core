@@ -164,9 +164,10 @@ void storage_checks(const std::filesystem::path &root) {
     const auto state = manager.loadState();
     check("load history versions 1-4 with legacy progress",
           state && state->history.front() == 7 && state->save_data.size() == 1);
-    check("atomic rewrite produces readable version 4",
+    check("SQLite migration preserves the legacy file",
           state && manager.saveState(*state) &&
-              read_file(path / "history.json")["version"] == 4);
+              read_file(path / "history.json") == document &&
+              manager.loadState()->history == state->history);
   }
   for (const auto &document :
        {Json{{"version", 5}, {"history", Json::array({123})}},
@@ -219,9 +220,10 @@ void storage_checks(const std::filesystem::path &root) {
   }
   data_dir(root / "rename-failure");
   {
+    std::filesystem::create_directories(root /
+                                        "rename-failure/profiles.sqlite3");
     Core core(fixtures());
-    std::filesystem::create_directories(root / "rename-failure/history.json");
-    check("rename failure rolls back live collections",
+    check("database open failure rolls back live collections",
           !core.addHistory(1) && core.getHistory().empty());
   }
 

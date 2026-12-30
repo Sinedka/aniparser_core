@@ -1,0 +1,39 @@
+#pragma once
+#include <nlohmann/json.hpp>
+
+#include <filesystem>
+#include <functional>
+#include <mutex>
+#include <optional>
+
+#include "history.hpp"
+struct sqlite3;
+
+// All statements are scoped to the selected profile. Network I/O never runs
+// inside a transaction. An in-flight operation is immutable across restarts.
+class UserStorage {
+  using J = nlohmann::json;
+  sqlite3* db = nullptr;
+  std::mutex mutex;
+  std::string user = "guest";
+  J query(const char*, J args = J::array());
+  void transaction(const std::function<void()> &);
+  void put(std::string key, const J &value);
+  void write(const aniparser::PersistentState &);
+
+  public:
+  explicit UserStorage(const std::filesystem::path &);
+  ~UserStorage();
+  UserStorage(const UserStorage &) = delete;
+  bool migrated(std::string kind);
+  aniparser::PersistentState load();
+  std::optional<J> settings();
+  void save(const aniparser::PersistentState &);
+  void saveSettings(const J &);
+  void select(std::string profile, bool merge);
+  J batch();
+  bool hasPending();
+  void saveProgress(const aniparser::AnimeSaveData &);
+  bool accept(const J &sent, const J &reply);
+  long long lastSync();
+};

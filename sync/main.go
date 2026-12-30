@@ -1,0 +1,271 @@
+package main
+
+import (
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/pocketbase/dbx"
+	"github.com/pocketbase/pocketbase"
+	"github.com/pocketbase/pocketbase/apis"
+	"github.com/pocketbase/pocketbase/core"
+)
+
+type Op struct {
+	ID    string          `json:"id"`
+	Key   string          `json:"key"`
+	Base  int64           `json:"base"`
+	Value json.RawMessage `json:"value"`
+}
+type Batch struct {
+	Cursor int64  `json:"cursor"`
+	Ops    []Op   `json:"ops"`
+	Revoke string `json:"revoke"`
+}
+type Row struct {
+	Key  string `db:"k" json:"key"`
+	Rev  int64  `db:"rev" json:"rev"`
+	Data string `db:"data" json:"data"`
+}
+type Device struct {
+	ID      string `db:"id" json:"id"`
+	Name    string `db:"name" json:"name"`
+	Seen    int64  `db:"seen" json:"seen"`
+	Current bool   `db:"current" json:"current"`
+}
+
+func digest(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
+
+func migrate(app core.App) error {
+	c, err := app.FindCollectionByNameOrId("users")
+	if err != nil {
+		return err
+	}
+	allow := ""
+	c.CreateRule = &allow
+	c.ListRule = nil
+	c.ViewRule = nil
+	c.UpdateRule = nil
+	c.DeleteRule = nil
+	c.AuthToken.Duration = 90 * 86400
+	c.AuthAlert.Enabled = false
+	if err = app.Save(c); err != nil {
+		return err
+	}
+	for _, sql := range []string{
+		"CREATE TABLE devices(id TEXT PRIMARY KEY, owner TEXT NOT NULL, secret TEXT UNIQUE, name TEXT, seen INTEGER, expires INTEGER)",
+		"CREATE TABLE entries(rev INTEGER PRIMARY KEY AUTOINCREMENT,owner TEXT NOT NULL,k TEXT NOT NULL,data TEXT NOT NULL,UNIQUE(owner,k))",
+		"CREATE INDEX pull ON entries(owner,rev)",
+		"CREATE TABLE receipts(owner TEXT,op TEXT,PRIMARY KEY(owner,op)) WITHOUT ROWID",
+	} {
+		if _, err = app.DB().NewQuery(sql).Execute(); err != nil {
+			return err
+		}
+	}
+	app.Settings().TrustedProxy.Headers = []string{"X-Real-IP"}
+	app.Settings().RateLimits.Enabled = true
+	app.Settings().Meta.AppURL = "https://164.92.150.21:9443"
+	return app.Save(app.Settings())
+}
+func login(e *core.RecordAuthRequestEvent) error {
+	if !strings.HasSuffix(e.Request.URL.Path, "/auth-with-password") {
+		return e.Next()
+	}
+	name := e.Request.Header.Get("X-Device")
+	if name != "Android" && name != "Linux" && name != "Windows" {
+		name = "AniParser"
+	}
+	secret := rand.Text()
+	now := time.Now().Unix()
+	_, err := e.App.DB().NewQuery("INSERT INTO devices VALUES({:id},{:u},{:s},{:n},{:t},{:x})").Bind(dbx.Params{"id": rand.Text(), "u": e.Record.Id, "s": digest(secret), "n": name, "t": now, "x": now + 90*86400}).Execute()
+	if err != nil {
+		return err
+	}
+	e.Meta = map[string]string{"session": secret}
+	return e.Next()
+}
+
+var keyPattern = regexp.MustCompile(`^([hfsp]:[1-9][0-9]{0,18}|a:(autoNext|opening|speed|seekSeconds|quality))$`)
+var idPattern = regexp.MustCompile(`^[a-f0-9]{32}$`)
+
+type Progress struct {
+	ID      int64  `json:"anime_id"`
+	Time    int64  `json:"time"`
+	Episode string `json:"episode"`
+	Player  string `json:"player"`
+	Dubber  string `json:"dubber"`
+}
+
+func valid(o Op) bool {
+	if !idPattern.MatchString(o.ID) || !keyPattern.MatchString(o.Key) || o.Base < 0 || len(o.Value) == 0 || len(o.Value) > 32768 {
+		return false
+	}
+	k, v := o.Key[2:], string(o.Value)
+	if o.Key[0] != 'a' {
+		if _, err := strconv.ParseInt(k, 10, 64); err != nil {
+			return false
+		}
+	}
+	if v == "null" {
+		return o.Key[0] != 'a' || k == "quality"
+	}
+	switch o.Key[0] {
+	case 'h', 'f':
+		return v == "true"
+	case 's':
+		return v == "0" || v == "1" || v == "2" || v == "3"
+	case 'p':
+		var p Progress
+		var fields map[string]any
+		if json.Unmarshal(o.Value, &p) != nil || json.Unmarshal(o.Value, &fields) != nil || len(fields) != 5 {
+			return false
+		}
+		_, ok := fields["episode"].(string)
+		return ok && fields["time"] != nil && p.Time >= 0 && fmt.Sprint(p.ID) == k && p.Player != "" && p.Dubber != ""
+	}
+	var x any
+	if json.Unmarshal(o.Value, &x) != nil {
+		return false
+	}
+	switch k {
+	case "quality":
+		s, ok := x.(string)
+		return ok && len(s) > 0 && len(s) <= 64
+	case "speed":
+		return x == 0.5 || x == 0.75 || x == 1.0 || x == 1.25 || x == 1.5 || x == 2.0
+	case "seekSeconds":
+		return x == 5.0 || x == 10.0 || x == 15.0 || x == 30.0
+	case "autoNext":
+		return x == true || x == false
+	case "opening":
+		return x == "manual" || x == "automatic" || x == "disabled"
+	}
+	return false
+}
+func wins(o Op, r Row) bool {
+	if r.Rev == o.Base {
+		return true
+	}
+	if r.Rev < o.Base || r.Data == "null" {
+		return false
+	}
+	if o.Key[0] == 'h' && string(o.Value) == "true" {
+		return true
+	}
+	if o.Key[0] != 'p' || string(o.Value) == "null" {
+		return false
+	}
+	var before, after Progress
+	if json.Unmarshal([]byte(r.Data), &before) != nil || json.Unmarshal(o.Value, &after) != nil {
+		return false
+	}
+	if before.Episode == after.Episode {
+		return after.Time > before.Time
+	}
+	a, ea := strconv.ParseFloat(after.Episode, 64)
+	b, eb := strconv.ParseFloat(before.Episode, 64)
+	return ea == nil && eb == nil && a > b
+}
+func apply(app core.App, u string, o Op) (Row, error) {
+	p := dbx.Params{"u": u, "k": o.Key, "id": o.ID, "v": string(o.Value)}
+	var rows []Row
+	err := app.DB().NewQuery("SELECT k,rev,data FROM entries WHERE owner={:u} AND k={:k}").Bind(p).All(&rows)
+	if err != nil {
+		return Row{}, err
+	}
+	var r Row
+	if len(rows) > 0 {
+		r = rows[0]
+	}
+	result, err := app.DB().NewQuery("INSERT OR IGNORE INTO receipts VALUES({:u},{:id})").Bind(p).Execute()
+	if err != nil {
+		return r, err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return r, err
+	}
+	if n == 1 && wins(o, r) {
+		result, err = app.DB().NewQuery("INSERT OR REPLACE INTO entries(owner,k,data) VALUES({:u},{:k},{:v})").Bind(p).Execute()
+		if err != nil {
+			return r, err
+		}
+		rev, err := result.LastInsertId()
+		return Row{o.Key, rev, string(o.Value)}, err
+	}
+	if r.Rev == 0 {
+		return r, errors.New("invalid base or duplicate key")
+	}
+	return r, nil
+}
+func exchange(e *core.RequestEvent) error {
+	var b Batch
+	if e.BindBody(&b) != nil || len(b.Ops) > 64 || b.Cursor < 0 {
+		return e.BadRequestError("Invalid batch", nil)
+	}
+	for _, o := range b.Ops {
+		if !valid(o) {
+			return e.BadRequestError("Invalid operation", nil)
+		}
+	}
+	u := e.Auth.Id
+	ack := []Row{}
+	changes := []Row{}
+	devices := []Device{}
+	denied := errors.New("expired session")
+	err := e.App.RunInTransaction(func(tx core.App) error {
+		p := dbx.Params{"u": u, "s": digest(e.Request.Header.Get("X-Session")), "t": time.Now().Unix(), "c": b.Cursor, "id": b.Revoke}
+		res, err := tx.DB().NewQuery("UPDATE devices SET seen={:t} WHERE owner={:u} AND secret={:s} AND expires>{:t}").Bind(p).Execute()
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			return denied
+		}
+		if b.Revoke != "" {
+			if _, err = tx.DB().NewQuery("DELETE FROM devices WHERE owner={:u} AND (id={:id} OR ({:id}='self' AND secret={:s}))").Bind(p).Execute(); err != nil {
+				return err
+			}
+		}
+		for _, o := range b.Ops {
+			r, err := apply(tx, u, o)
+			if err != nil {
+				return err
+			}
+			ack = append(ack, r)
+		}
+		if err = tx.DB().NewQuery("SELECT k,rev,data FROM entries WHERE owner={:u} AND rev>{:c} ORDER BY rev LIMIT 128").Bind(p).All(&changes); err != nil {
+			return err
+		}
+		return tx.DB().NewQuery("SELECT id,name,seen,secret={:s} AS current FROM devices WHERE owner={:u} AND expires>{:t} ORDER BY seen DESC").Bind(p).All(&devices)
+	})
+	if err == denied {
+		return e.UnauthorizedError("Session expired", nil)
+	}
+	if err != nil {
+		return err
+	}
+	return e.JSON(200, map[string]any{"ack": ack, "changes": changes, "devices": devices, "verified": e.Auth.Verified(), "smtp": e.App.Settings().SMTP.Enabled})
+}
+func main() {
+	core.AppMigrations.Register(migrate, nil, "1798600000_sync_v1.go")
+	app := pocketbase.New()
+	app.OnRecordAuthRequest("users").BindFunc(login)
+	app.OnServe().BindFunc(func(e *core.ServeEvent) error {
+		e.Router.POST("/api/ani/mail", func(r *core.RequestEvent) error {
+			return r.JSON(200, map[string]bool{"enabled": r.App.Settings().SMTP.Enabled})
+		})
+		e.Router.POST("/api/ani/v1", exchange).Bind(apis.RequireAuth("users"))
+		return e.Next()
+	})
+	if err := app.Start(); err != nil {
+		log.Fatal(err)
+	}
+}

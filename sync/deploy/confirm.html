@@ -1,0 +1,27 @@
+<!doctype html><html lang="ru"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>AniParser</title>
+<style>body{font:18px system-ui;max-width:24em;margin:12vh auto;padding:1em;background:#141916;color:#edf6ef}input,button{box-sizing:border-box;width:100%;font:inherit;padding:.8em;border:none;border-radius:1em;margin:.4em 0}button{background:#a2e8bc}</style>
+<h1>AniParser</h1><form hidden><input type="password" placeholder="Новый пароль" autocomplete="new-password" minlength="8"><button></button></form><p>Откройте ссылку из письма.</p>
+<script>
+const [, , action, token] = location.hash.split('/');
+history.replaceState(null,'','/_/');
+const form=document.querySelector('form'), input=document.querySelector('input'), msg=document.querySelector('p');
+const reset=action==='confirm-password-reset';
+if(token && (reset || action==='confirm-verification')){
+ form.hidden=false; input.hidden=!reset; input.required=reset;
+ form.querySelector('button').textContent=reset?'Сохранить пароль':'Подтвердить почту';
+ msg.textContent='';
+ form.onsubmit=async event=>{
+  event.preventDefault();
+  const data={token};
+  if(reset)data.password=data.passwordConfirm=input.value;
+  try{
+   const res=await fetch('/api/collections/users/'+action,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
+   if(!res.ok)throw Error();
+   form.reset();form.hidden=true;msg.textContent='Готово. Вернитесь в AniParser.';
+  }catch{msg.textContent='Проверьте данные или запросите новую ссылку.'}
+ };
+}
+</script></html>

@@ -12,6 +12,7 @@
 #include "json.hpp"
 #include "request_validation.hpp"
 #include "server.hpp"
+#include "account_manager.hpp"
 
 namespace aniparser::ipc {
 using Json = nlohmann::json;
@@ -138,16 +139,57 @@ void process(Server &server,
   Json id = nullptr;
   bool settings_stream_started = false;
   try {
-    const auto request = Json::parse(line);
+    const auto request = Json::parse(line,nullptr,false);
+    if(request.is_discarded())throw std::runtime_error("Invalid JSON");
     id = request.value("id", Json(nullptr));
     aniparser::ipc::validate_request(request);
     const auto method = request.at("method").get<std::string>();
-    log_json("command", request);
+    log_server("command",method);
     if (method == "hello") {
       auto reply = ok(id);
       reply["protocol"] = 4;
       reply["transport"] = "json-lines";
       client->send(reply);
+    } else if (method == "subscribeSync") {
+      if (!client->begin_stream_subscription(method, id)) {
+        client->send(error(id, "Duplicate subscription"));
+        return;
+      }
+      std::weak_ptr<Client> weak = client;
+      auto token =
+          server.subscribeSync([weak, id](Json snapshot, bool updated) {
+            if (auto c = weak.lock()) {
+              auto reply = ok(id);
+              reply["account"] = std::move(snapshot);
+              if (updated) reply["event"] = "sync.updated";
+              c->send_stream_subscription("subscribeSync", id, reply, true);
+            }
+          });
+      if (!client->bind_stream_subscription(method, id, token))
+        server.unsubscribeSync(token);
+    } else if (method == "unsubscribeSync") {
+      auto reply = ok(id);
+      std::uint64_t token = 0;
+      reply["unsubscribed"] = client->cancel_stream_subscription(
+          "subscribeSync", request.at("target_id"), &token);
+      if (token) server.unsubscribeSync(token);
+      client->send(reply);
+    } else if (method == "register" || method == "login" ||
+               method == "logout" || method == "getAccount" ||
+               method == "syncNow" || method == "revokeDevice" ||
+               method == "requestPasswordReset" ||
+               method == "requestVerification") {
+      try {
+        auto reply = ok(id);
+        reply["account"] = server.accountCommand(request);
+        client->send(reply);
+      } catch (const AccountError &e) {
+        auto reply = error(id, e.what());
+        reply["status"] = e.status;
+        client->send(reply);
+      } catch (...) {
+        client->send(error(id, "Cannot process account request"));
+      }
     } else if (method == "getAppSettings") {
       client->send(settings_reply(id, server.getAppSettings()));
     } else if (method == "updateAppSettings") {
@@ -565,6 +607,7 @@ void process(Server &server,
         client->send(error(id, "invalid anime save data"));
       } else {
         auto reply = ok(id);
+        if(request.value("flush",false))server.flushSync();
         reply["save_data"] = Server::animeSaveDataToJson(save_data);
         reply["revision"] = server.getHistoryRevision();
         client->send(reply);

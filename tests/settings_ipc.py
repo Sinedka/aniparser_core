@@ -61,6 +61,8 @@ def main():
                 client.close()
                 stop(process)
 
+            storage = root / "corrupt"
+            storage.mkdir()
             settings_file = storage / "settings.json"
             settings_file.write_text("invalid json", encoding="utf-8")
             process, client = launch(executable, endpoint, storage, log, False)

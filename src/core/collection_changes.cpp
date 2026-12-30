@@ -5,7 +5,8 @@
 #include "core.hpp"
 
 yani::Result<bool>
-Core::change_state(std::function<bool(aniparser::PersistentState &)> change) {
+Core::change_state(std::function<bool(aniparser::PersistentState &)> change,
+                   const AnimeSaveData* progressOnly) {
   std::unique_lock save_lock(collection_save_mutex_);
   aniparser::PersistentState previous;
   {
@@ -19,7 +20,7 @@ Core::change_state(std::function<bool(aniparser::PersistentState &)> change) {
     return std::unexpected(yani::ApiError{.message = error.what()});
   }
 
-  // Allocate the entire replacement before touching the file or live state.
+  // Allocate the entire replacement before touching SQLite or live state.
   HistoryCollection history;
   FavoritesCollection favorites;
   std::array<AnimeStatusCollection, 4> states;
@@ -42,9 +43,9 @@ Core::change_state(std::function<bool(aniparser::PersistentState &)> change) {
         progress_changed.push_back(id);
     }
   }
-  auto saved = save_manager_.saveState(candidate);
-  // A directory sync error occurs after rename. Publish the committed file's
-  // state, but tell the caller durability is uncertain rather than acknowledge.
+  auto saved = progressOnly ? save_manager_.saveProgress(*progressOnly)
+                            : save_manager_.saveState(candidate);
+  // Preserve the committed-error contract for alternate persistence backends.
   if (!saved && !(saved.error().data.is_object() &&
                   saved.error().data.value("committed", false)))
     return std::unexpected(saved.error());

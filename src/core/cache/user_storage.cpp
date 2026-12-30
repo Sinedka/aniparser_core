@@ -1,0 +1,336 @@
+#include "user_storage.hpp"
+
+#include <sqlite3.h>
+
+#include <ctime>
+#include <map>
+#include <memory>
+#include <stdexcept>
+using J = nlohmann::json;
+using State = aniparser::PersistentState;
+using namespace std::string_literals;
+
+J UserStorage::query(const char* sql, J args) {
+  if (!db) throw std::runtime_error("User database unavailable");
+  sqlite3_stmt* raw = nullptr;
+  if (sqlite3_prepare_v2(db, sql, -1, &raw, nullptr) != SQLITE_OK)
+    throw std::runtime_error(sqlite3_errmsg(db));
+  std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> stmt(
+      raw, sqlite3_finalize);
+  int i = 0;
+  for (auto &a : args) {
+    ++i;
+    int rc =
+        a.is_string()
+            ? sqlite3_bind_text(raw, i, a.get_ref<const std::string &>().data(),
+                                int(a.get_ref<const std::string &>().size()),
+                                SQLITE_TRANSIENT)
+            : sqlite3_bind_int64(raw, i, a.get<long long>());
+    if (rc != SQLITE_OK) throw std::runtime_error(sqlite3_errmsg(db));
+  }
+  J rows = J::array();
+  for (;;) {
+    int rc = sqlite3_step(raw);
+    if (rc == SQLITE_DONE) return rows;
+    if (rc != SQLITE_ROW) throw std::runtime_error(sqlite3_errmsg(db));
+    J row = J::array();
+    for (int j = 0; j < sqlite3_column_count(raw); ++j) {
+      if (sqlite3_column_type(raw, j) == SQLITE_INTEGER)
+        row.push_back(sqlite3_column_int64(raw, j));
+      else if (sqlite3_column_type(raw, j) == SQLITE_NULL)
+        row.push_back(nullptr);
+      else
+        row.push_back(std::string(
+            reinterpret_cast<const char*>(sqlite3_column_text(raw, j)),
+            sqlite3_column_bytes(raw, j)));
+    }
+    rows.push_back(std::move(row));
+  }
+}
+void UserStorage::transaction(const std::function<void()> &fn) {
+  query("BEGIN IMMEDIATE");
+  try {
+    fn();
+    query("COMMIT");
+  } catch (...) {
+    sqlite3_exec(db, "ROLLBACK", nullptr, nullptr, nullptr);
+    throw;
+  }
+}
+UserStorage::UserStorage(const std::filesystem::path &path) {
+  try {
+    if (path.empty()) return;
+    std::filesystem::create_directories(path);
+    auto file = (path / "profiles.sqlite3").u8string();
+    if (sqlite3_open(reinterpret_cast<const char*>(file.c_str()), &db) !=
+        SQLITE_OK)
+      throw std::runtime_error("open");
+    sqlite3_busy_timeout(db, 3000);
+#ifndef _WIN32
+    std::filesystem::permissions(path / "profiles.sqlite3",
+                                 std::filesystem::perms::owner_read |
+                                     std::filesystem::perms::owner_write);
+#endif
+    query("PRAGMA journal_mode=WAL");
+    query("PRAGMA synchronous=FULL");
+    transaction([&] {
+      auto version = query("PRAGMA user_version")[0][0].get<int>();
+      if (version > 1) throw std::runtime_error("unsupported schema");
+      if (!version) {
+        query("CREATE TABLE profiles(u TEXT PRIMARY KEY,cursor INTEGER DEFAULT "
+              "0,last INTEGER DEFAULT 0,history INTEGER DEFAULT 0,settings "
+              "INTEGER DEFAULT 0,claimed INTEGER DEFAULT 0)");
+        query("INSERT INTO profiles(u) VALUES('guest')");
+        query("CREATE TABLE records(seq INTEGER PRIMARY KEY AUTOINCREMENT,u "
+              "TEXT,k TEXT,v TEXT,rev INTEGER DEFAULT 0, UNIQUE(u,k))");
+        query("CREATE TABLE outbox(seq INTEGER PRIMARY KEY AUTOINCREMENT,u "
+              "TEXT,k TEXT,v TEXT,base INTEGER,id TEXT UNIQUE,flight INTEGER "
+              "DEFAULT 0, UNIQUE(u,k,flight))");
+        query("PRAGMA user_version=1");
+      }
+    });
+  } catch (...) {
+    sqlite3_close(db);
+    db = nullptr;
+  }
+}
+UserStorage::~UserStorage() { sqlite3_close(db); }
+bool UserStorage::migrated(std::string kind) {
+  std::lock_guard l(mutex);
+  return query("SELECT history,settings FROM profiles WHERE u=?", {user})
+             .at(0)
+             .at(kind == "history" ? 0 : 1) != 0;
+}
+State UserStorage::load() {
+  std::lock_guard l(mutex);
+  State s;
+  auto rows = query("SELECT k,v FROM records WHERE u=? AND v!='null' AND k NOT "
+                    "LIKE 'a:%' ORDER BY seq DESC",
+                    {user});
+  for (auto &r : rows) {
+    auto k = r[0].get<std::string>();
+    auto id = std::stoll(k.substr(2));
+    auto v = J::parse(r[1].get<std::string>());
+    switch (k[0]) {
+    case 'h':
+      s.history.push_back(id);
+      break;
+    case 'f':
+      s.favorites.push_back(id);
+      break;
+    case 's':
+      s.anime_states.at(v.get<int>()).push_back(id);
+      break;
+    case 'p':
+      s.save_data.push_back(
+          {id, v.at("player"), v.at("dubber"), v.at("episode"), v.at("time")});
+      break;
+    }
+  }
+  return s;
+}
+std::optional<J> UserStorage::settings() {
+  std::lock_guard l(mutex);
+  J player = J::object();
+  for (auto &r : query("SELECT k,v FROM records WHERE (u=? AND k LIKE 'a:%') "
+                       "OR (u='device' AND k='d:bufferSeconds')",
+                       {user}))
+    player[r[0].get<std::string>().substr(2)] =
+        J::parse(r[1].get<std::string>());
+  if (player.empty()) return {};
+  return J{{"player", player}};
+}
+void UserStorage::put(std::string k, const J &v) {
+  auto u = k[0] == 'd' ? "device"s : user;
+  auto value = v.dump();
+  query("INSERT OR REPLACE INTO records(u,k,v,rev) "
+        "VALUES(?1,?2,?3,coalesce((SELECT rev FROM records WHERE u=?1 AND "
+        "k=?2),0))",
+        {u, k, value});
+  if (u != "device")
+    query("INSERT OR REPLACE INTO outbox(u,k,v,base,id) SELECT "
+          "u,k,v,rev,lower(hex(randomblob(16))) FROM records WHERE u=? AND k=?",
+          {u, k});
+}
+void UserStorage::write(const State &s) {
+  std::map<std::string, J> old;
+  std::map<std::string, std::string> front;
+  std::map<std::string, int> counts;
+  for (auto &row : query("SELECT k,v FROM records WHERE u=? AND v!='null' AND "
+                         "k NOT LIKE 'a:%' ORDER BY seq DESC",
+                         {user})) {
+    auto k = row[0].get<std::string>();
+    auto v = J::parse(row[1].get<std::string>());
+    auto group = k[0] == 's' ? "s" + v.dump() : k.substr(0, 1);
+    // The IPC collection view is bounded. Never synthesize deletions for
+    // overflow rows that the in-memory view could not have contained.
+    if (k[0] != 'p' && ++counts[group] > 1000) continue;
+    old[k] = v;
+    front.try_emplace(group, k);
+  }
+  auto update = [&](std::string k, J v, bool touch = false) {
+    auto it = old.find(k);
+    if (it == old.end() || it->second != v || touch) put(k, v);
+    old.erase(k);
+  };
+  auto list = [&](const auto &ids, std::string prefix, J value) {
+    for (auto it = ids.rbegin(); it != ids.rend(); ++it) {
+      auto k = prefix + ":" + std::to_string(*it);
+      auto group = prefix == "s" ? prefix + value.dump() : prefix;
+      // A removal naturally exposes the next item without a new visit.
+      update(k, value,
+             *it == ids.front() && front[group] != k &&
+                 std::any_of(ids.begin(), ids.end(), [&](auto n) {
+                   return prefix + ":" + std::to_string(n) == front[group];
+                 }));
+    }
+  };
+  list(s.history, "h", true);
+  list(s.favorites, "f", true);
+  for (size_t i = 0; i < 4; i++) list(s.anime_states[i], "s", i);
+  for (auto &p : s.save_data)
+    update("p:" + std::to_string(p.anime_id), {{"anime_id", p.anime_id},
+                                               {"player", p.player},
+                                               {"dubber", p.dubber},
+                                               {"episode", p.episode},
+                                               {"time", p.time}});
+  for (auto &[k, v] : old) put(k, nullptr);
+}
+void UserStorage::save(const State &s) {
+  std::lock_guard l(mutex);
+  transaction([&] {
+    write(s);
+    query("UPDATE profiles SET history=1 WHERE u=?", {user});
+  });
+}
+void UserStorage::saveSettings(const J &settings) {
+  std::lock_guard l(mutex);
+  transaction([&] {
+    for (auto &[name, v] : settings.at("player").items()) {
+      auto device = name == "bufferSeconds";
+      auto k = (device ? "d:" : "a:") + name;
+      if (query("SELECT 1 FROM records WHERE u=? AND k=? AND v=?",
+                {device ? "device" : user, k, v.dump()})
+              .empty())
+        put(k, v);
+    }
+    query("UPDATE profiles SET settings=1 WHERE u=?", {user});
+  });
+}
+void UserStorage::select(std::string profile, bool merge) {
+  std::lock_guard l(mutex);
+  transaction([&] {
+    query("INSERT OR IGNORE INTO profiles(u,history,settings) VALUES(?,1,1)",
+          {profile});
+    if (merge && profile != "guest" &&
+        query("SELECT claimed FROM profiles WHERE u='guest'")[0][0] == 0) {
+      query("INSERT OR IGNORE INTO records(u,k,v) SELECT ?,k,v FROM records "
+            "WHERE u='guest' AND v!='null' ORDER BY seq",
+            {profile});
+      query("INSERT OR IGNORE INTO outbox(u,k,v,base,id) SELECT "
+            "u,k,v,0,lower(hex(randomblob(16))) FROM records WHERE u=? AND "
+            "rev=0 ORDER BY seq",
+            {profile});
+      query("UPDATE profiles SET claimed=1 WHERE u='guest'");
+      query("DELETE FROM outbox WHERE u='guest'");
+    }
+  });
+  user.swap(profile);
+}
+bool UserStorage::hasPending() {
+  std::lock_guard l(mutex);
+  return !query("SELECT 1 FROM outbox WHERE u=? LIMIT 1", {user}).empty();
+}
+void UserStorage::saveProgress(const aniparser::AnimeSaveData &p) {
+  std::lock_guard l(mutex);
+  auto k = "p:" + std::to_string(p.anime_id);
+  J v = {{"anime_id", p.anime_id},
+         {"player", p.player},
+         {"dubber", p.dubber},
+         {"episode", p.episode},
+         {"time", p.time}};
+  transaction([&] {
+    if (query("SELECT 1 FROM records WHERE u=? AND k=? AND v=?",
+              {user, k, v.dump()})
+            .empty())
+      put(k, v);
+  });
+}
+J UserStorage::batch() {
+  std::lock_guard l(mutex);
+  J body = {
+      {"ops", J::array()},
+      {"cursor", query("SELECT cursor FROM profiles WHERE u=?", {user})[0][0]}};
+  transaction([&] {
+    if (query("SELECT 1 FROM outbox WHERE u=? AND flight=1 LIMIT 1", {user})
+            .empty())
+      query(
+          "UPDATE outbox SET flight=1 WHERE seq IN (SELECT seq FROM outbox o "
+          "WHERE u=? AND flight=0 AND NOT EXISTS(SELECT 1 FROM outbox f WHERE "
+          "f.u=o.u AND f.k=o.k AND f.flight=1) ORDER BY seq LIMIT 64)",
+          {user});
+    for (auto &r : query("SELECT id,k,v,base FROM outbox WHERE u=? AND "
+                         "flight=1 ORDER BY seq LIMIT 64",
+                         {user}))
+      body["ops"].push_back({{"id", r[0]},
+                             {"key", r[1]},
+                             {"value", J::parse(r[2].get<std::string>())},
+                             {"base", r[3]}});
+  });
+  return body;
+}
+bool UserStorage::accept(const J &sent, const J &reply) {
+  std::lock_guard l(mutex);
+  bool changed = false;
+  transaction([&] {
+    auto &ack = reply.at("ack");
+    auto &ops = sent.at("ops");
+    if (ack.size() != ops.size())
+      throw std::runtime_error("Incomplete response");
+    auto apply = [&](const J &r, bool own) {
+      auto k = r.at("key");
+      auto rev = r.at("rev");
+      auto v = r.at("data");
+      if (!query("SELECT 1 FROM outbox WHERE u=? AND k=?", {user, k}).empty()) {
+        if (own)
+          query("UPDATE outbox SET base=? WHERE u=? AND k=? AND flight=0",
+                {rev, user, k});
+        return;
+      }
+      if (!query("SELECT 1 FROM records WHERE u=? AND k=? AND rev>=?",
+                 {user, k, rev})
+               .empty())
+        return;
+      if (own && !query("SELECT 1 FROM records WHERE u=? AND k=? AND v=?",
+                        {user, k, v})
+                      .empty()) {
+        query("UPDATE records SET rev=? WHERE u=? AND k=?", {rev, user, k});
+        return;
+      }
+      query("INSERT OR REPLACE INTO records(u,k,v,rev) VALUES(?,?,?,?)",
+            {user, k, v, rev});
+      changed = true;
+    };
+    for (size_t i = 0; i < ops.size(); ++i) {
+      if (ack[i].at("key") != ops[i].at("key"))
+        throw std::runtime_error("Wrong acknowledgement");
+      query("DELETE FROM outbox WHERE u=? AND id=?", {user, ops[i].at("id")});
+      apply(ack[i], ack[i].at("data") == ops[i].at("value").dump());
+    }
+    auto cursor = sent.at("cursor");
+    for (auto &r : reply.at("changes")) {
+      apply(r, false);
+      cursor = r.at("rev");
+    }
+    query("UPDATE profiles SET cursor=?,last=unixepoch() WHERE u=?",
+          {cursor, user});
+  });
+  return changed;
+}
+long long UserStorage::lastSync() {
+  std::lock_guard l(mutex);
+  return query("SELECT last FROM profiles WHERE u=?", {user})
+      .at(0)
+      .at(0)
+      .get<long long>();
+}

@@ -54,7 +54,9 @@ std::filesystem::path environment_path(const char* name) {
 }
 } // namespace
 
-SaveManager::SaveManager() : data_directory_(resolveDataDirectory()) {
+SaveManager::SaveManager()
+  : data_directory_(resolveDataDirectory())
+  , storage_(data_directory_) {
   if (data_directory_.empty())
     std::cerr
         << "[save manager] no writable data directory; collections are not "
@@ -92,6 +94,18 @@ std::filesystem::path SaveManager::resolveDataDirectory() {
 }
 
 yani::Result<aniparser::PersistentState> SaveManager::loadState() const {
+  load_error_.reset();
+  try {
+    if (storage_.migrated("history")) return storage_.load();
+    auto state = legacyState();
+    if (state) storage_.save(*state);
+    return state;
+  } catch (const std::exception &e) {
+    load_error_ = yani::ApiError{.message = e.what()};
+    return std::unexpected(*load_error_);
+  }
+}
+yani::Result<aniparser::PersistentState> SaveManager::legacyState() const {
   const auto fail =
       [this](std::string message) -> yani::Result<aniparser::PersistentState> {
     load_error_ = yani::ApiError{.message = std::move(message)};
@@ -223,61 +237,64 @@ yani::Result<aniparser::PersistentState> SaveManager::loadState() const {
 }
 
 yani::Result<void>
+SaveManager::saveProgress(const aniparser::AnimeSaveData &data) const {
+  if (load_error_) return std::unexpected(*load_error_);
+  try {
+    storage_.saveProgress(data);
+    return {};
+  } catch (const std::exception &e) {
+    return std::unexpected(yani::ApiError{.message = e.what()});
+  }
+}
+yani::Result<void>
 SaveManager::saveState(const aniparser::PersistentState &state) const {
   if (load_error_) return std::unexpected(*load_error_);
-  nlohmann::json items = nlohmann::json::array();
-  for (const auto anime_id : state.history) items.push_back(anime_id);
-  nlohmann::json favorites = nlohmann::json::array();
-  for (const auto anime_id : state.favorites) favorites.push_back(anime_id);
-  static constexpr std::array<const char*, 4> state_names{
-      "planned", "watched", "completed", "dropped"};
-  nlohmann::json anime_states = nlohmann::json::object();
-  for (std::size_t state_index = 0; state_index < state_names.size();
-       ++state_index) {
-    auto &items = anime_states[state_names[state_index]] =
-        nlohmann::json::array();
-    for (const auto anime_id : state.anime_states[state_index])
-      items.push_back(anime_id);
+  try {
+    storage_.save(state);
+    return {};
+  } catch (const std::exception &e) {
+    return std::unexpected(yani::ApiError{.message = e.what()});
   }
-  nlohmann::json save_data = nlohmann::json::array();
-  for (const auto &entry : state.save_data)
-    save_data.push_back({{"anime_id", entry.anime_id},
-                         {"player", entry.player},
-                         {"dubber", entry.dubber},
-                         {"episode", entry.episode},
-                         {"time", entry.time}});
-  const nlohmann::json document{{"version", 4},
-                                {"history", std::move(items)},
-                                {"favorites", std::move(favorites)},
-                                {"anime_states", std::move(anime_states)},
-                                {"save_data", std::move(save_data)}};
-  return writeStorageFile("history.json", document);
 }
 
-yani::Result<std::optional<nlohmann::json>> SaveManager::loadAppSettings() const {
+yani::Result<std::optional<nlohmann::json>>
+SaveManager::loadAppSettings() const {
   const auto file = data_directory_ / "settings.json";
   const auto fail = [&]() -> yani::Result<std::optional<nlohmann::json>> {
-    return std::unexpected(yani::ApiError{.message = "Cannot read settings: " + file.string()});
+    return std::unexpected(
+        yani::ApiError{.message = "Cannot read settings: " + file.string()});
   };
   if (data_directory_.empty()) return fail();
+  try {
+    if (storage_.migrated("settings")) return storage_.settings();
+  } catch (...) { return fail(); }
   std::ifstream input(file);
   if (!input) {
     std::error_code error;
     const bool exists = std::filesystem::exists(file, error);
-    if (!error && !exists) return std::nullopt;
+    if (!error && !exists) {
+      try {
+        storage_.saveSettings({{"player", nlohmann::json::object()}});
+      } catch (...) { return fail(); }
+      return std::nullopt;
+    }
     return fail();
   }
   try {
     const auto document = nlohmann::json::parse(input);
     if (stored_integer(document.at("version")) != 1) return fail();
     return std::optional<nlohmann::json>{document.at("settings")};
-  } catch (const std::exception &) {
-    return fail();
-  }
+  } catch (const std::exception &) { return fail(); }
 }
 
-yani::Result<void> SaveManager::saveAppSettings(const nlohmann::json &settings) const {
-  return writeStorageFile("settings.json", {{"version", 1}, {"settings", settings}});
+yani::Result<void>
+SaveManager::saveAppSettings(const nlohmann::json &settings) const {
+  try {
+    storage_.saveSettings(settings);
+    return {};
+  } catch (const std::exception &e) {
+    return std::unexpected(yani::ApiError{.message = e.what()});
+  }
 }
 
 namespace {

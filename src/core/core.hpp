@@ -50,7 +50,9 @@ class TaskPool {
 
 // Owns process-local API snapshots. The IPC layer receives value copies and
 // never observes storage addresses or cache implementation details.
+class SyncEngine;
 class Core {
+  friend class SyncEngine;
   public:
   struct AppSettingsSnapshot {
     nlohmann::json settings;
@@ -144,6 +146,11 @@ class Core {
   Core();
   explicit Core(ApiBackend backend);
   ~Core();
+  using SyncCallback = std::function<void(nlohmann::json, bool)>;
+  nlohmann::json accountCommand(const nlohmann::json &);
+  void flushSync();
+  std::uint64_t subscribeSync(SyncCallback);
+  void unsubscribeSync(std::uint64_t);
   Core(const Core &) = delete;
   Core &operator=(const Core &) = delete;
 
@@ -310,7 +317,8 @@ class Core {
   void cancel_anime_status_subscription(AnimeStatus status,
                                         HistorySubscriptionId id);
   yani::Result<bool>
-  change_state(std::function<bool(aniparser::PersistentState &)> change);
+  change_state(std::function<bool(aniparser::PersistentState &)> change,
+               const AnimeSaveData* progressOnly = nullptr);
   void drain_notifications();
   aniparser::PersistentState persistent_state_locked() const;
   void cache_feed_results_locked(const yani::FeedResponse &feed);
@@ -384,4 +392,9 @@ class Core {
   std::array<std::uint64_t, 4> anime_status_revisions_{};
   std::array<std::unordered_map<HistorySubscriptionId, HistorySubscription>, 4>
       anime_status_callbacks_;
+  void reload_profile();
+  nlohmann::json sync_state_;
+  std::uint64_t next_sync_id_ = 0;
+  std::map<std::uint64_t, SyncCallback> sync_callbacks_;
+  std::unique_ptr<SyncEngine> sync_;
 };

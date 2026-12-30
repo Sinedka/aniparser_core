@@ -33,19 +33,21 @@ yani::Result<bool> Core::updateAnimeSaveData(AnimeSaveData data) {
         yani::ApiError{.message = "Invalid anime save data"});
   // The limit is checked under the transaction lock, including concurrent
   // inserts.
-  return change_state([data = std::move(data)](auto &state) {
-    const auto found = std::find_if(
-        state.save_data.begin(), state.save_data.end(),
-        [&](const auto &item) { return item.anime_id == data.anime_id; });
-    if (found != state.save_data.end()) *found = data;
-    else {
-      if (state.save_data.size() >= kSaveDataLimit)
-        throw std::length_error(
-            "Save data limit reached (10000); remove an entry first");
-      state.save_data.push_back(data);
-    }
-    return true;
-  });
+  return change_state(
+      [&data](auto &state) {
+        const auto found = std::find_if(
+            state.save_data.begin(), state.save_data.end(),
+            [&](const auto &item) { return item.anime_id == data.anime_id; });
+        if (found != state.save_data.end()) *found = data;
+        else {
+          if (state.save_data.size() >= kSaveDataLimit)
+            throw std::length_error(
+                "Save data limit reached (10000); remove an entry first");
+          state.save_data.push_back(data);
+        }
+        return true;
+      },
+      &data);
 }
 yani::Result<bool> Core::removeAnimeSaveData(std::int64_t id) {
   return change_state([id](auto &state) {
@@ -197,7 +199,7 @@ void Core::notify_history_subscribers(
           std::any_of(anime_ids.begin(), anime_ids.end(),
                       [&affected](auto id) { return affected.contains(id); });
       if ((!affected.empty() && !contains_affected) ||
-          (affected.empty() && !page_changed))
+          (affected.empty() && !page_changed && reason!="sync"))
         continue;
       ++subscription.sequence;
       subscription.anime_ids = std::move(anime_ids);

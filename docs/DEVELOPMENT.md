@@ -89,7 +89,7 @@ Unix и Windows transports должны сохранять один wire format.
 
 - Кэш Anime/Search/Feed не персистентный и сбрасывается при перезапуске;
   история, избранное, четыре статуса и позиция просмотра сохраняются через
-  `SaveManager` в `history.json` (формат версии 4).
+  `SaveManager` в `profiles.sqlite3`.
 - TTL — пять минут; API и Kodik соединения могут завершиться сетевой ошибкой.
 - Search/Feed refresh failure логируется и завершает ожидание событиями
   `search.updated`/`feed.updated` с `ok:false`, `error`, `status`.

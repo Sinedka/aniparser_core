@@ -22,3 +22,16 @@ target_sources(core
 
 target_include_directories(core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(core PUBLIC api aniparser_cache)
+
+target_sources(core PRIVATE account_manager.cpp account_manager.hpp sync_engine.cpp sync_engine.hpp)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  find_package(PkgConfig REQUIRED)
+  pkg_check_modules(SECRET REQUIRED IMPORTED_TARGET libsecret-1)
+  target_link_libraries(core PRIVATE PkgConfig::SECRET)
+elseif(WIN32)
+  target_link_libraries(core PRIVATE advapi32)
+endif()
+option(ANIPARSER_SYNC_TEST "Allow disposable test backend override" OFF)
+if(ANIPARSER_SYNC_TEST)
+  target_compile_definitions(core PRIVATE ANIPARSER_SYNC_TEST)
+endif()

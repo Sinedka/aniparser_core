@@ -93,3 +93,17 @@ resize обрабатывается; `q` завершает работу, Esc о
 Multimedia/FFmpeg/SDL и CPR для этого executable не требуются; backend по-прежнему
 использует CPR. Это также устраняет аварийную загрузку SDL через multimedia
 Notcurses в окружениях с несовместимым SDL2 compatibility runtime.
+
+## Аккаунт
+
+Команды выполняются через тот же IPC v4. Укажите путь к сокету своего Core.
+Пароль вводится в терминале без эха. Для авторизации на Linux нужна
+разблокированная связка ключей Secret Service.
+
+```sh
+out/Debug/tui/aniparser_tui /tmp/aniparser.sock account status
+out/Debug/tui/aniparser_tui /tmp/aniparser.sock account register
+out/Debug/tui/aniparser_tui /tmp/aniparser.sock account login
+out/Debug/tui/aniparser_tui /tmp/aniparser.sock account sync
+out/Debug/tui/aniparser_tui /tmp/aniparser.sock account logout
+```

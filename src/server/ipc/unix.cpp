@@ -538,7 +538,8 @@ struct IpcServer::Impl {
     for (const auto id : client->take_dropped_subscriptions())
       server.cancelDroppedSubscription(id);
     for (const auto &[key, id] : client->take_stream_subscription_tokens()) {
-      if (key.starts_with("subscribeAppSettings:"))
+      if (key.starts_with("subscribeSync:")) server.unsubscribeSync(id);
+      else if (key.starts_with("subscribeAppSettings:"))
         server.unsubscribeAppSettings(id);
       else
         server.unsubscribeAnime(id);

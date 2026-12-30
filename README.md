@@ -10,3 +10,9 @@
 - [Документация реализации](DOCS.md) — архитектура, исходный код, кэш, хранение
   данных и проверки.
 - [Терминальный клиент](tui/README.md) — запуск и управление Linux TUI.
+
+## Аккаунты и синхронизация
+
+[Контракт IPC v4, схема БД и эксплуатация](docs/SYNC.md). Методы register,
+login, getAccount, syncNow, subscribeSync, unsubscribeSync, revokeDevice и logout
+доступны через общий протокол. Для сборки нужны SQLite3 и на Linux libsecret-1.

@@ -38,6 +38,8 @@ inline void validate_request(const nlohmann::json &request) {
   request_id(request.at("id"));
   if (!request.at("method").is_string())
     throw std::runtime_error("method must be a string");
+  if (request.contains("flush") && !request.at("flush").is_boolean())
+    throw std::runtime_error("Invalid flush flag");
   if (request.contains("target_id")) request_id(request.at("target_id"));
   if (request.at("method") == "updateAppSettings") {
     if (!request.at("settings").is_object())

@@ -1,0 +1,194 @@
+"""Two real Core processes. Run in a disposable, unlocked Secret Service session."""
+import argparse
+import json
+from pathlib import Path
+import secrets
+import sqlite3
+import tempfile
+import threading
+import time
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from ipc_regression import launch, stop
+
+parser = argparse.ArgumentParser()
+parser.add_argument('--build', default='out/Debug')
+parser.add_argument('--url', default='http://127.0.0.1:18091')
+args = parser.parse_args()
+cache = (Path(args.build)/'CMakeCache.txt').read_text()
+if 'ANIPARSER_SYNC_TEST:BOOL=ON' not in cache:
+    parser.error('Build the test server with -DANIPARSER_SYNC_TEST=ON first')
+root = Path(tempfile.mkdtemp(dir='out')).resolve()
+secret = secrets.token_urlsafe(20)
+email = secrets.token_hex(10)+'@example.com'
+creds = dict(email=email, password=secret)
+received = threading.Event()
+release = threading.Event()
+sent = []
+offline = hold = False
+
+
+class Relay(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        if offline:
+            self.send_error(503)
+            return
+        body = self.rfile.read(int(self.headers['Content-Length']))
+        headers = {k: v for k, v in self.headers.items()
+                   if k.lower() in ('authorization', 'x-device', 'x-session', 'content-type')}
+        req = urllib.request.Request(args.url+self.path, body, headers)
+        try:
+            res = urllib.request.urlopen(req, timeout=12)
+        except urllib.error.HTTPError as error:
+            res = error
+        data = res.read()
+        if self.path == '/api/ani/v1' and res.status == 200 and json.loads(body).get('ops'):
+            sent.append((json.loads(body)['ops'], json.loads(data)['ack']))
+            if hold:
+                received.set()
+                release.wait(10)
+                return
+        self.send_response(res.status)
+        self.end_headers()
+        self.wfile.write(data)
+
+
+relay = ThreadingHTTPServer(('127.0.0.1', 0), Relay)
+threading.Thread(target=relay.serve_forever, daemon=True).start()
+instances = {}
+log = (root/'core.log').open('w')
+
+
+def start(name):
+    p, c = launch((Path(args.build)/'src/server/aniparser_server').resolve(),
+                  root/(name+'.sock'), root/name, log, False,
+                  {'ANIPARSER_SYNC_TEST_URL': 'http://127.0.0.1:'+str(relay.server_port)})
+    c.socket.settimeout(20)
+    instances[name] = (p, c)
+
+    def call(method, **params):
+        reply = c.request(method, **params)
+        assert reply['ok'], (method, reply.get('error'), reply.get('status'))
+        assert 'token' not in reply and 'session' not in reply.get('account', {})
+        return reply
+    return call
+
+
+def play(core, time, episode='2'):
+    core('updateAnimeSaveData', anime_id=7, time=time,
+         episode=episode, player='Stream', dubber='Voice')
+
+
+def progress(core):
+    return core('getAnimeSaveData', anime_id=7)['save_data']
+
+
+def sync(core, status='synced'):
+    result = core('syncNow')['account']
+    assert result['status'] == status, result['status']
+    return result
+
+
+try:
+    (root/'a').mkdir()
+    legacy = root/'a/history.json'
+    original = json.dumps(dict(version=1, history=[dict(anime_id=7, player='P', dubber='D', time=4)]))
+    legacy.write_text(original)
+    (root/'a/settings.json').write_text(json.dumps({'version': 1, 'settings': {'player': {'opening': 'manual'}}}))
+    a, b = start('a'), start('b')
+    assert a('getAppSettings')['settings']['player']['opening'] == 'manual'
+    assert progress(a)['time'] == 4 and legacy.read_text() == original
+    for n in range(100, 240):
+        a('addFavorite', anime_id=n)
+    a('addFavorite', anime_id=7)
+    a('addPlanned', anime_id=7)
+    play(a, 50)
+    a('updateAppSettings', settings={'player': {'speed': 1.5, 'bufferSeconds': 90}})
+    assert a('register', **creds)['account']['status'] == 'synced'
+    b('addFavorite', anime_id=9)
+    b('login', **creds)
+    assert progress(b) == progress(a)
+    for n in (100, 163, 228, 239):
+        assert b('isFavorite', anime_id=n)['value']
+    assert [len(batch) for batch, ack in sent[:2]] == [64, 64]
+    before = len(sent)
+    sync(b)
+    assert len(sent) == before  # applying a pull must never enqueue a push
+    assert b('getStatus', anime_id=7)['status'] == 1
+    assert b('isFavorite', anime_id=7)['value']
+    settings = b('getAppSettings')['settings']['player']
+    assert settings['speed'] == 1.5 and settings['bufferSeconds'] == 50
+    sub = a('subscribeSync')
+    assert sync(a)['library_revision'] > sub['account']['library_revision']
+    instances['a'][1].event(sub['id'], 'sync.updated')
+    a('unsubscribeSync', target_id=sub['id'])
+    assert a('isFavorite', anime_id=9)['value']
+    print('PASS migration, merge, subscription, playback, favorites, settings')
+    offline = True
+    b('addCompleted', anime_id=7)
+    play(b, 61)
+    sync(b, 'offline')
+    offline = False
+    play(a, 110)
+    sync(a)
+    sync(b)
+    assert progress(b)['time'] == 110
+    play(b, 10)
+    sync(b)
+    sync(a)
+    assert progress(a)['time'] == 10 and a('getStatus', anime_id=7)['status'] == 3
+    a('removeFavorite', anime_id=7)
+    a('removeAnimeSaveData', anime_id=7)
+    sync(a)
+    sync(b)
+    assert not b('isFavorite', anime_id=7)['value'] and progress(b) is None
+    print('PASS offline retry, stale progress, rewind, exclusive status, tombstones')
+    hold = True
+    play(a, 90, '3')
+    p, c = instances.pop('a')
+    c.socket.sendall(b'{"id":999,"method":"syncNow"}\n')
+    assert received.wait(12)
+    p.kill()
+    p.wait()
+    c.close()
+    hold = False
+    release.set()
+    a = start('a')
+    sync(a)
+    assert sent[-1] == sent[-2]
+    sync(b)
+    assert progress(b)['episode'] == '3'
+    print('PASS crash after server commit, identical operation and revision on replay')
+    other = dict(email=secrets.token_hex(10)+'@example.com', password=secret)
+    b('logout')
+    time.sleep(3.1)  # PocketBase limits password logins to two per three seconds.
+    b('register', **other)
+    assert progress(b) is None and not b('isFavorite', anime_id=9)['value']
+    play(b, 999)
+    sync(b)
+    sync(a)
+    assert progress(a)['time'] == 90
+    b('logout')
+    b('login', **creds)
+    assert progress(b)['time'] == 90
+    devices = sync(a)['devices']
+    device = next(d for d in devices if not d['current'])
+    a('revokeDevice', device=device['id'])
+    sync(b, 'expired')
+    b('logout')
+    a('logout')
+    assert secret not in (root/'core.log').read_text()
+    for name in ('a', 'b'):
+        with sqlite3.connect(root/name/'profiles.sqlite3') as db:
+            assert db.execute('pragma integrity_check').fetchone()[0] == 'ok'
+    print('PASS profile switch, cross-account isolation, revocation, redaction')
+finally:
+    release.set()
+    for p, c in instances.values():
+        c.close()
+        stop(p)
+    relay.shutdown()
+    log.close()

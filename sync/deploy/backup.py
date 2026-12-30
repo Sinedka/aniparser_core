@@ -1,0 +1,19 @@
+"""Consistent snapshots of PocketBase's main database, including WAL commits."""
+from contextlib import closing
+from datetime import datetime, timezone
+from pathlib import Path
+import sqlite3
+
+root = Path('/var/backups/aniparser-sync')
+name = datetime.now(timezone.utc).strftime('data-%Y%m%dT%H%M%S%fZ')
+tmp = root / (name + '.partial')
+with closing(sqlite3.connect('file:/var/lib/aniparser-sync/data.db?mode=ro', uri=True)) as src:
+    with closing(sqlite3.connect(tmp)) as dst:
+        src.backup(dst, pages=128)
+        dst.execute("PRAGMA journal_mode=DELETE")
+        if dst.execute('PRAGMA integrity_check').fetchall() != [('ok',)]:
+            raise RuntimeError('Invalid backup')
+        dst.execute('SELECT rev FROM entries LIMIT 1')
+tmp.rename(tmp.with_suffix('.db'))
+for old in sorted(root.glob('data-????????T????????????Z.db'))[:-14]:
+    old.unlink()

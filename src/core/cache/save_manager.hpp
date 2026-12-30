@@ -9,6 +9,7 @@
 #include <set>
 
 #include "history.hpp"
+#include "user_storage.hpp"
 
 class SaveManager {
   public:
@@ -30,10 +31,14 @@ class SaveManager {
   yani::Result<void> saveOfflineAnime(const OfflineAnime &record) const;
   const std::filesystem::path &dataDirectory() const { return data_directory_; }
 
+  UserStorage &storage(){return storage_;}
+  yani::Result<void> saveProgress(const aniparser::AnimeSaveData& data) const;
   private:
+  yani::Result<aniparser::PersistentState> legacyState() const;
   static std::filesystem::path resolveDataDirectory();
   yani::Result<void> writeStorageFile(const char* filename,
                                       const nlohmann::json &document) const;
   std::filesystem::path data_directory_;
+  mutable UserStorage storage_;
   mutable std::optional<yani::ApiError> load_error_;
 };

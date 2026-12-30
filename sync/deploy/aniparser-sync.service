@@ -1,0 +1,34 @@
+[Unit]
+Description=AniParser account sync (PocketBase)
+After=network.target
+
+[Service]
+User=aniparser-sync
+Group=aniparser-sync
+StateDirectory=aniparser-sync
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/aniparser-sync
+ExecStart=/opt/aniparser-sync/server serve --dir=/var/lib/aniparser-sync --http=127.0.0.1:18091
+Restart=on-failure
+RestartSec=5
+Environment=GOMEMLIMIT=144MiB GOMAXPROCS=2
+MemoryHigh=192M
+MemoryMax=288M
+CPUQuota=70%
+TasksMax=64
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+# PocketBase prints the initial admin setup URL to stdout.
+StandardOutput=null
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

@@ -25,6 +25,14 @@ class Server {
 
   explicit Server(Core &core) : core_(core) {}
 
+  nlohmann::json accountCommand(const nlohmann::json &j) {
+    return core_.accountCommand(j);
+  }
+  void flushSync() { core_.flushSync(); }
+  std::uint64_t subscribeSync(Core::SyncCallback cb) {
+    return core_.subscribeSync(std::move(cb));
+  }
+  void unsubscribeSync(std::uint64_t id) { core_.unsubscribeSync(id); }
   Core::AppSettingsSnapshot getAppSettings() const {
     return core_.getAppSettings();
   }

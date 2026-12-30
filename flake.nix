@@ -34,6 +34,8 @@
               boost
               nlohmann_json
               cpr
+              sqlite
+              libsecret
               curl
               ncurses
               notcurses

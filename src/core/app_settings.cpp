@@ -58,6 +58,8 @@ Json merge_settings(Json current, const Json &patch) {
 } // namespace
 
 void Core::load_app_settings() {
+  settings_load_error_.reset();
+  settings_stored_ = false;
   app_settings_ = default_settings();
   const auto stored = save_manager_.loadAppSettings();
   if (!stored) {
@@ -65,6 +67,10 @@ void Core::load_app_settings() {
   } else if (*stored) {
     try {
       app_settings_ = merge_settings(app_settings_, **stored);
+      if (!save_manager_.storage().migrated("settings")) {
+        auto result = save_manager_.saveAppSettings(**stored);
+        if (!result) settings_load_error_ = result.error();
+      }
       settings_stored_ = true;
     } catch (const std::exception &error) {
       settings_load_error_ = yani::ApiError{.message = error.what()};

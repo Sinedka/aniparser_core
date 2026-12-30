@@ -1,4 +1,5 @@
 #include "core.hpp"
+#include "sync_engine.hpp"
 
 #include <algorithm>
 #include <iostream>
@@ -55,8 +56,14 @@ Core::Core(ApiBackend backend) : backend_(std::move(backend)) {
     if (!save_manager_.saveState(persistent_state_locked()))
       std::cerr << "[core] failed to persist trimmed collections\n";
   }
+  if (loaded && !settings_load_error_) {
+    try {
+      sync_ = std::make_unique<SyncEngine>(*this);
+    } catch (...) { std::cerr << "[core] account unavailable\n"; }
+  }
 }
 Core::~Core() {
+  sync_.reset();
   std::cerr << "[core] destroying instance=" << this << '\n';
   {
     std::lock_guard lock(download_mutex_);
