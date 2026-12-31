@@ -13,7 +13,7 @@ from threading import Event, Lock, Thread
 from time import monotonic, sleep
 
 sys.dont_write_bytecode = True
-from ipc_regression import Client, launch, stop
+from ipc_regression import launch, stop
 
 
 @contextmanager
@@ -196,12 +196,8 @@ def main():
             for bad_id in (0, -1, 1.5, "1", 999999):
                 assert not client.request("getDownloadStatus", job_id=bad_id)["ok"]
                 assert not client.request("interruptDownload", job_id=bad_id)["ok"]
-            peer = Client(queue_root / "ipc.sock")
-            try:
-                first = peer.request("downloadVideos", **selection,
-                                     episodes=["1", "2", "3", "4", "1"])["job_id"]
-            finally:
-                peer.close()
+            first = client.request("downloadVideos", **selection,
+                                   episodes=["1", "2", "3", "4", "1"])["job_id"]
             second = client.request("downloadVideos", **selection,
                                     episodes=["5", "6", "7", "8"])["job_id"]
             assert slots_full.wait(timeout=8)

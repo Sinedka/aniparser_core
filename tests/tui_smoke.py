@@ -69,7 +69,7 @@ def main():
                     reply = {"id": request["id"], "ok": True}
                     method = request["method"]
                     if method == "hello":
-                        send({**reply, "protocol": 4})
+                        send({**reply, "protocol": 5})
                     elif method == "subscribeHistory":
                         send({**reply, "revision": 0, "sequence": 0, "items": []})
                     elif method == "subscribeFeed":

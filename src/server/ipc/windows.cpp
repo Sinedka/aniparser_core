@@ -41,11 +41,12 @@ std::wstring widen(std::string_view value) {
 }
 
 HANDLE create_pipe(const std::wstring &name) {
-  return ::CreateNamedPipeW(
-      name.c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
-      PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT |
-          PIPE_REJECT_REMOTE_CLIENTS,
-      PIPE_UNLIMITED_INSTANCES, 64 * 1024, 64 * 1024, 0, nullptr);
+  return ::CreateNamedPipeW(name.c_str(),
+                            PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED |
+                                FILE_FLAG_FIRST_PIPE_INSTANCE,
+                            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT |
+                                PIPE_REJECT_REMOTE_CLIENTS,
+                            1, 64 * 1024, 64 * 1024, 0, nullptr);
 }
 
 struct Event {
@@ -333,7 +334,6 @@ struct Client {
   mutable std::mutex mutex;
   mutable std::mutex descriptor_mutex;
   Event cancelled;
-  std::atomic<bool> finished{false};
   HANDLE pipe = kInvalid;
   std::mutex history_mutex;
   std::vector<std::uint64_t> history_subscriptions;
@@ -369,14 +369,22 @@ struct IpcServer::Impl {
   std::wstring pipe_name;
   std::atomic<bool> stopping{false};
   std::thread accept_thread;
-  std::mutex clients_mutex;
-  struct Connection {
-    std::shared_ptr<Client> client;
-    std::thread worker;
-  };
-  std::vector<Connection> connections;
+  std::mutex session_mutex;
+  std::shared_ptr<Client> active;
   Event cancelled;
-  static constexpr std::size_t kClientLimit = 128;
+
+  void serve(const std::shared_ptr<Client> &client) {
+    {
+      std::lock_guard lock(session_mutex);
+      if (stopping) return;
+      active = client;
+    }
+    try {
+      client_loop(client);
+    } catch (...) { client->close(); }
+    std::lock_guard lock(session_mutex);
+    active.reset();
+  }
 
   Impl(Server &owner, std::string name)
     : server(owner)
@@ -385,7 +393,6 @@ struct IpcServer::Impl {
   bool start() {
     if (pipe_name.empty() || accept_thread.joinable() || !cancelled.value)
       return false;
-    connections.reserve(kClientLimit);
     HANDLE first = create_pipe(pipe_name);
     if (first == kInvalid) return false;
     stopping = false;
@@ -403,29 +410,11 @@ struct IpcServer::Impl {
     if (!accept_thread.joinable()) return;
     stopping = true;
     ::SetEvent(cancelled.value);
+    {
+      std::lock_guard lock(session_mutex);
+      if (active) active->interrupt();
+    }
     accept_thread.join();
-    {
-      std::lock_guard lock(clients_mutex);
-      for (const auto &connection : connections) connection.client->interrupt();
-    }
-    for (auto &connection : connections)
-      if (connection.worker.joinable()) connection.worker.join();
-    connections.clear();
-  }
-
-  void reap_connections() {
-    std::vector<Connection> retired;
-    {
-      std::lock_guard lock(clients_mutex);
-      for (auto it = connections.begin(); it != connections.end();) {
-        if (it->client->finished.load()) {
-          retired.push_back(std::move(*it));
-          it = connections.erase(it);
-        } else ++it;
-      }
-    }
-    for (auto &connection : retired)
-      if (connection.worker.joinable()) connection.worker.join();
   }
 
   void accept_loop(HANDLE pipe) {
@@ -443,11 +432,8 @@ struct IpcServer::Impl {
         connected = error == ERROR_PIPE_CONNECTED;
         if (error == ERROR_IO_PENDING) {
           HANDLE waits[]{cancelled.value, event.value};
-          DWORD result;
-          do {
-            reap_connections();
-            result = ::WaitForMultipleObjects(2, waits, FALSE, 200);
-          } while (result == WAIT_TIMEOUT);
+          const DWORD result =
+              ::WaitForMultipleObjects(2, waits, FALSE, INFINITE);
           DWORD transferred = 0;
           if (result == WAIT_OBJECT_0 + 1)
             connected =
@@ -462,25 +448,11 @@ struct IpcServer::Impl {
         ::CloseHandle(pipe);
         return;
       }
-      reap_connections();
       std::shared_ptr<Client> client;
       try {
         client = std::make_shared<Client>(pipe);
       } catch (...) { ::CloseHandle(pipe); }
-      if (client) {
-        std::lock_guard lock(clients_mutex);
-        if (!stopping && connections.size() < kClientLimit) {
-          connections.push_back({client, {}});
-          try {
-            connections.back().worker = std::thread([this, client] {
-              try {
-                client_loop(client);
-              } catch (...) { client->close(); }
-              client->finished = true;
-            });
-          } catch (...) { connections.pop_back(); }
-        }
-      }
+      if (client) serve(client);
       client.reset();
       if (stopping) return;
       pipe = create_pipe(pipe_name);

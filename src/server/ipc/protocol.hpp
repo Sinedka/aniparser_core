@@ -147,7 +147,8 @@ void process(Server &server,
     log_server("command",method);
     if (method == "hello") {
       auto reply = ok(id);
-      reply["protocol"] = 4;
+      reply["protocol"] = 5;
+      reply["max_clients"] = 1;
       reply["transport"] = "json-lines";
       client->send(reply);
     } else if (method == "subscribeSync") {

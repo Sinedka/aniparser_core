@@ -330,7 +330,6 @@ struct Client {
   std::atomic<int> fd{-1};
   std::mutex write_mutex;
   std::mutex descriptor_mutex;
-  std::atomic<bool> finished{false};
   std::mutex history_mutex;
   std::vector<std::uint64_t> history_subscriptions;
   std::unordered_set<std::string> history_streams;
@@ -367,13 +366,21 @@ struct IpcServer::Impl {
   int listener = -1;
   std::optional<std::pair<dev_t, ino_t>> socket_identity;
   std::thread accept_thread;
-  std::mutex clients_mutex;
-  struct Connection {
-    std::shared_ptr<Client> client;
-    std::thread worker;
-  };
-  std::vector<Connection> connections;
-  static constexpr std::size_t kClientLimit = 128;
+  std::mutex session_mutex;
+  std::shared_ptr<Client> active;
+
+  void serve(const std::shared_ptr<Client> &client) {
+    {
+      std::lock_guard lock(session_mutex);
+      if (stopping) return;
+      active = client;
+    }
+    try {
+      client_loop(client);
+    } catch (...) { client->close(); }
+    std::lock_guard lock(session_mutex);
+    active.reset();
+  }
 
   Impl(Server &owner, std::string path)
     : server(owner)
@@ -389,11 +396,10 @@ struct IpcServer::Impl {
   }
 
   bool start() {
-    if (listener >= 0 || socket_path.empty() ||
+    if (accept_thread.joinable() || listener >= 0 || socket_path.empty() ||
         socket_path.size() >= sizeof(sockaddr_un{}.sun_path) ||
         !remove_stale_socket(socket_path))
       return false;
-    connections.reserve(kClientLimit);
     listener = ::socket(AF_UNIX, SOCK_STREAM, 0);
     if (listener >= 0) ::fcntl(listener, F_SETFD, FD_CLOEXEC);
     if (listener < 0) return false;
@@ -413,8 +419,7 @@ struct IpcServer::Impl {
       return false;
     }
     socket_identity = std::pair{owned.st_dev, owned.st_ino};
-    if (::chmod(socket_path.c_str(), 0600) != 0 ||
-        ::listen(listener, 32) != 0) {
+    if (::chmod(socket_path.c_str(), 0600) != 0 || ::listen(listener, 1) != 0) {
       ::close(listener);
       listener = -1;
       unlink_owned_socket();
@@ -438,41 +443,40 @@ struct IpcServer::Impl {
     return true;
   }
 
-  void stop() {
-    if (listener < 0) return;
-    stopping = true;
-    ::shutdown(listener, SHUT_RDWR);
-    if (accept_thread.joinable()) accept_thread.join();
-    ::close(listener);
-    listener = -1;
-    {
-      std::lock_guard lock(clients_mutex);
-      for (const auto &connection : connections) connection.client->interrupt();
+  bool startConnected(int socket) {
+    if (accept_thread.joinable()) return false;
+    const int fd = ::fcntl(socket, F_DUPFD_CLOEXEC, 0);
+    if (fd < 0) return false;
+    std::shared_ptr<Client> client;
+    try {
+      client = std::make_shared<Client>(fd);
+      stopping = false;
+      accept_thread = std::thread([this, client] { serve(client); });
+      return true;
+    } catch (...) {
+      if (!client) ::close(fd);
+      return false;
     }
-    for (auto &connection : connections)
-      if (connection.worker.joinable()) connection.worker.join();
-    connections.clear();
-    unlink_owned_socket();
   }
 
-  void reap_connections() {
-    std::vector<Connection> retired;
+  void stop() {
+    if (!accept_thread.joinable()) return;
+    stopping = true;
+    if (listener >= 0) ::shutdown(listener, SHUT_RDWR);
     {
-      std::lock_guard lock(clients_mutex);
-      for (auto it = connections.begin(); it != connections.end();) {
-        if (it->client->finished.load()) {
-          retired.push_back(std::move(*it));
-          it = connections.erase(it);
-        } else ++it;
-      }
+      std::lock_guard lock(session_mutex);
+      if (active) active->interrupt();
     }
-    for (auto &connection : retired)
-      if (connection.worker.joinable()) connection.worker.join();
+    accept_thread.join();
+    if (listener >= 0) {
+      ::close(listener);
+      listener = -1;
+      unlink_owned_socket();
+    }
   }
 
   void accept_loop() {
     while (!stopping) {
-      reap_connections();
       pollfd descriptor{listener, POLLIN, 0};
       const auto ready = ::poll(&descriptor, 1, 200);
       if (ready <= 0 || stopping) continue;
@@ -486,17 +490,7 @@ struct IpcServer::Impl {
         ::close(socket);
         continue;
       }
-      std::lock_guard lock(clients_mutex);
-      if (stopping || connections.size() >= kClientLimit) continue;
-      connections.push_back({client, {}});
-      try {
-        connections.back().worker = std::thread([this, client] {
-          try {
-            client_loop(client);
-          } catch (...) { client->close(); }
-          client->finished = true;
-        });
-      } catch (...) { connections.pop_back(); }
+      serve(client);
     }
   }
 
@@ -505,6 +499,18 @@ struct IpcServer::Impl {
     std::array<char, 8192> buffer{};
     try {
       while (!stopping) {
+        // A competing connection must never be allowed to issue commands.
+        // Consume EOF on the owner first so an immediate reconnect works.
+        pollfd descriptors[] = {{client->descriptor(), POLLIN, 0},
+                                {listener, POLLIN, 0}};
+        const int ready = ::poll(descriptors, 2, -1);
+        if (ready < 0 && errno == EINTR) continue;
+        if (ready < 0 || stopping) break;
+        if (descriptors[0].revents == 0) {
+          const int extra = ::accept(listener, nullptr, nullptr);
+          if (extra >= 0) ::close(extra);
+          continue;
+        }
         const auto count =
             ::recv(client->descriptor(), buffer.data(), buffer.size(), 0);
         if (count < 0 && errno == EINTR) continue;
@@ -555,4 +561,7 @@ IpcServer::IpcServer(Server &server, std::string endpoint)
   : impl_(std::make_unique<Impl>(server, std::move(endpoint))) {}
 IpcServer::~IpcServer() { stop(); }
 bool IpcServer::start() { return impl_->start(); }
+bool IpcServer::startConnected(int socket) {
+  return impl_->startConnected(socket);
+}
 void IpcServer::stop() { impl_->stop(); }

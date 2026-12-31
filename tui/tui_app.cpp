@@ -959,7 +959,7 @@ int run(const std::string &endpoint) {
   }
   try {
     const auto hello = ipc.request("hello");
-    if (!hello.value("ok", false) || hello.value("protocol", 0) != 4)
+    if (!hello.value("ok", false) || hello.value("protocol", 0) != 5)
       throw std::runtime_error("IPC protocol is incompatible");
     const auto stop_context = [](notcurses* context) {
       notcurses_stop(context);

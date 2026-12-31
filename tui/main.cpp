@@ -11,7 +11,7 @@ int account(const std::string &endpoint, std::string method) {
   using namespace aniparser::tui;
   IpcClient ipc;
   if (!ipc.connect_to(endpoint) ||
-      ipc.request("hello").value("protocol", 0) != 4)
+      ipc.request("hello").value("protocol", 0) != 5)
     throw std::runtime_error("Нет подключения к Core v4");
   Json fields = Json::object();
   if (method == "login" || method == "register") {

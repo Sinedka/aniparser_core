@@ -14,6 +14,10 @@ class IpcServer {
   IpcServer &operator=(const IpcServer &) = delete;
 
   bool start();
+#ifndef _WIN32
+  // Duplicate the application-owned end of a private socket pair. No listener.
+  bool startConnected(int socket);
+#endif
   void stop();
 
   private:

@@ -193,42 +193,21 @@ TEST_F(IpcServerChecks, SearchExcludesLocalCollectionsAndKeepsSourceCursor) {
   EXPECT_EQ(default_limit.at("next_offset"), 10);
 }
 
-TEST_F(IpcServerChecks, RemainingClientReceivesUpdatesAfterPeerCloses) {
+TEST_F(IpcServerChecks, OwnerReceivesUpdatesOnItsOwnConnection) {
   Core core(backend());
   Server server(core);
   IpcServer ipc(server, endpoint);
   ASSERT_TRUE(ipc.start());
-
-  IpcClient second(2s);
-  Json subscription;
-  Json added;
+  IpcClient owner(2s);
+  ASSERT_TRUE(owner.connect_to(endpoint));
+  const auto subscription = owner.request("subscribeFavorites");
+  ASSERT_EQ(subscription.at("items"), Json::array());
   const Json anime{{"anime_id", 42}};
-  {
-    IpcClient first(2s);
-    ASSERT_TRUE(first.connect_to(endpoint));
-    EXPECT_EQ(first.request("hello").at("protocol"), 4);
-    ASSERT_TRUE(second.connect_to(endpoint));
-    EXPECT_EQ(second.request("hello").at("protocol"), 4);
-    const auto first_subscription = first.request("subscribeFavorites");
-    subscription = second.request("subscribeFavorites");
-    ASSERT_EQ(first_subscription.at("ok"), true);
-    ASSERT_EQ(subscription.at("ok"), true);
-    EXPECT_EQ(first_subscription.at("id"), subscription.at("id"));
-    EXPECT_EQ(subscription.at("items"), Json::array());
-
-    ASSERT_EQ(first.request("addFavorite", anime).at("ok"), true);
-    added = await_favorites_change(second, subscription.at("id"));
-    ASSERT_TRUE(added.is_object());
-    ASSERT_EQ(added.at("ok"), true);
-    ASSERT_EQ(added.at("items").size(), 1U);
-    EXPECT_EQ(added.at("items").at(0).at("anime_id"), 42);
-  }
-
-  EXPECT_EQ(second.request("isFavorite", anime).at("value"), true);
-  ASSERT_EQ(second.request("removeFavorite", anime).at("removed"), true);
-  const auto removed = await_favorites_change(second, subscription.at("id"));
-  ASSERT_TRUE(removed.is_object());
-  EXPECT_EQ(removed.at("ok"), true);
+  ASSERT_EQ(owner.request("addFavorite", anime).at("ok"), true);
+  const auto added = await_favorites_change(owner, subscription.at("id"));
+  ASSERT_EQ(added.at("items").at(0).at("anime_id"), 42);
+  ASSERT_EQ(owner.request("removeFavorite", anime).at("removed"), true);
+  const auto removed = await_favorites_change(owner, subscription.at("id"));
   EXPECT_EQ(removed.at("items"), Json::array());
   EXPECT_GT(removed.at("sequence").get<int>(), added.at("sequence").get<int>());
 }
@@ -251,7 +230,7 @@ TEST_F(IpcServerChecks, ReconnectReadsFavoritesAfterRestart) {
     ASSERT_TRUE(ipc.start());
     IpcClient client(2s);
     ASSERT_TRUE(client.connect_to(endpoint));
-    EXPECT_EQ(client.request("hello").at("protocol"), 4);
+    EXPECT_EQ(client.request("hello").at("protocol"), 5);
     EXPECT_EQ(client.request("isFavorite", anime).at("value"), true);
   }
 }

@@ -17,37 +17,33 @@ def main():
         with (root / "server.log").open("w") as log:
             process, observer = launch(executable, endpoint, storage, log, False)
             try:
-                writer = Client(endpoint)
-                try:
-                    initial = observer.request("subscribeAppSettings")
-                    defaults = {"autoNext": True, "opening": "automatic",
-                                "seekSeconds": 10, "bufferSeconds": 50,
-                                "speed": 1.0, "quality": None}
-                    assert initial["settings"]["player"] == defaults
-                    assert not initial["stored"]
-                    mutation = writer.request("updateAppSettings", if_unset=True,
-                                              settings={"player": {"opening": "manual"}})
-                    assert mutation["ok"] and mutation["stored"]
-                    event = observer.event(initial["id"], "settings.updated")
-                    assert event["revision"] == mutation["revision"] == 1
-                    assert event["settings"]["player"] == {**defaults, "opening": "manual"}
-                    repeated = writer.request("updateAppSettings", if_unset=True,
-                                              settings={"player": {"opening": "disabled"}})
-                    assert repeated["revision"] == 1
-                    for invalid in (True, 55, 121, "90", 2**64 - 1):
-                        error = writer.request("updateAppSettings",
-                                               settings={"player": {"bufferSeconds": invalid}})
-                        assert not error["ok"]
-                    assert observer.request("unsubscribeAppSettings",
-                                            target_id=initial["id"])["unsubscribed"]
-                    assert writer.request("updateAppSettings",
-                                          settings={"player": {"bufferSeconds": 90,
-                                                               "speed": 1.25, "quality": "720p"}})["ok"]
-                    assert observer.request("hello")["protocol"] == 4
-                    assert observer.events == []
-                    observer.request("subscribeAppSettings")
-                finally:
-                    writer.close()
+                initial = observer.request("subscribeAppSettings")
+                defaults = {"autoNext": True, "opening": "automatic",
+                            "seekSeconds": 10, "bufferSeconds": 50,
+                            "speed": 1.0, "quality": None}
+                assert initial["settings"]["player"] == defaults
+                assert not initial["stored"]
+                mutation = observer.request("updateAppSettings", if_unset=True,
+                                          settings={"player": {"opening": "manual"}})
+                assert mutation["ok"] and mutation["stored"]
+                event = observer.event(initial["id"], "settings.updated")
+                assert event["revision"] == mutation["revision"] == 1
+                assert event["settings"]["player"] == {**defaults, "opening": "manual"}
+                repeated = observer.request("updateAppSettings", if_unset=True,
+                                          settings={"player": {"opening": "disabled"}})
+                assert repeated["revision"] == 1
+                for invalid in (True, 55, 121, "90", 2**64 - 1):
+                    error = observer.request("updateAppSettings",
+                                           settings={"player": {"bufferSeconds": invalid}})
+                    assert not error["ok"]
+                assert observer.request("unsubscribeAppSettings",
+                                        target_id=initial["id"])["unsubscribed"]
+                assert observer.request("updateAppSettings",
+                                      settings={"player": {"bufferSeconds": 90,
+                                                           "speed": 1.25, "quality": "720p"}})["ok"]
+                assert observer.request("hello")["protocol"] == 5
+                assert observer.events == []
+                observer.request("subscribeAppSettings")
             finally:
                 observer.close()
                 stop(process)

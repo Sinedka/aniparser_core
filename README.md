@@ -13,6 +13,6 @@
 
 ## Аккаунты и синхронизация
 
-[Контракт IPC v4, схема БД и эксплуатация](docs/SYNC.md). Методы register,
+[Контракт IPC v5, схема БД и эксплуатация](docs/SYNC.md). Методы register,
 login, getAccount, syncNow, subscribeSync, unsubscribeSync, revokeDevice и logout
 доступны через общий протокол. Для сборки нужны SQLite3 и на Linux libsecret-1.

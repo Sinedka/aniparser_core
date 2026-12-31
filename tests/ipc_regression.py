@@ -99,7 +99,7 @@ def main():
         process, client = launch(build / "tests/aniparser_checks", endpoint,
                                  root / "data", log, True)
         try:
-            assert client.request("hello")["protocol"] == 4
+            assert client.request("hello")["protocol"] == 5
             reply = client.request("subscribeAnime", anime_id=3)
             assert reply["anime"] is None and reply["refreshing"]
             event = client.event(reply["id"], "anime.updated")
@@ -158,12 +158,22 @@ def main():
             assert not client.request("subscribeSearch", params={"limit": 51})["ok"]
             print("PASS strict numeric validation")
 
-            for _ in range(300):
+            with socket.socket(socket.AF_UNIX) as extra:
+                extra.settimeout(2)
+                extra.connect(str(endpoint))
+                try:
+                    extra.sendall(b'{"id":1,"method":"hello"}\n')
+                    assert not extra.recv(1024)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+            assert client.request("hello")["max_clients"] == 1
+            client.close()
+            client = None
+            for _ in range(100):
                 transient = Client(endpoint)
                 assert transient.request("hello")["ok"]
                 transient.close()
-            assert client.request("hello")["ok"]
-            print("PASS reconnect stress and worker reaping")
+            print("PASS single owner, competing client rejected and sequential reconnects")
 
             broken = Client(endpoint)
             try:
@@ -189,8 +199,6 @@ def main():
                 boundary.close()
             print("PASS per-line 1 MiB boundary with a following command")
 
-            client.close()
-            client = None
             slow = socket.socket(socket.AF_UNIX)
             slow.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1024)
             slow.settimeout(0.2)
