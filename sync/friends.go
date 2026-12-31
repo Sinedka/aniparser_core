@@ -8,6 +8,7 @@ import (
 
 	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
+	"github.com/pocketbase/pocketbase/tools/security"
 )
 
 func migrateFriends(app core.App) error {
@@ -81,7 +82,7 @@ func friends(e *core.RequestEvent) error {
 		switch r.Action {
 		case "inbox", "read", "read_all":
 			return inbox(tx, uid, r, result)
-		case "list":
+		case "list", "list_shared":
 			people := []connection{}
 			if err := query(`SELECT f.id,p.display_name,p.username,
      CASE WHEN f.accepted THEN 'friend' WHEN f.inviter={:u} THEN 'incoming' ELSE 'outgoing' END state
@@ -96,17 +97,31 @@ func friends(e *core.RequestEvent) error {
 				return err
 			}
 			var expiry int64
-			var version string
-			if err := query("SELECT coalesce(max(expires),0),coalesce(max(substr(code,1,16)),'') FROM friend_links WHERE owner={:u} AND expires>unixepoch()").Row(&expiry, &version); err != nil {
+			var hash, sealed string
+			if err := query(`SELECT coalesce(max(expires),0),coalesce(max(code),''),coalesce(max(sealed),'')
+              FROM friend_links WHERE owner={:u} AND (expires>unixepoch() OR sealed<>'')`).Row(&expiry, &hash, &sealed); err != nil {
 				return err
 			}
-			result["link_version"] = version
+			if hash != "" {
+				result["link_version"] = hash[:16]
+			} else {
+				result["link_version"] = ""
+			}
+			if sealed != "" {
+				result["reusable"] = true
+				if r.Action == "list_shared" {
+					result["url"] = recoverInvite(tx, sealed, hash)
+				} else {
+					// Old clients use a positive timestamp to enable revocation.
+					expiry = 253402300799
+				}
+			}
 			result["people"], result["suggestions"], result["expires"] = people, items, expiry
 			return nil
 		case "revoke":
 			_, err := query("DELETE FROM friend_links WHERE owner={:u}").Execute()
 			return err
-		case "create", "preview", "request":
+		case "create", "create_shared", "preview", "request":
 			var profile int
 			if err := query("SELECT count(*) FROM user_profiles WHERE owner={:u}").Row(&profile); err != nil {
 				return err
@@ -114,15 +129,29 @@ func friends(e *core.RequestEvent) error {
 			if profile == 0 {
 				return e.Error(412, "Profile required", nil)
 			}
-			if r.Action == "create" {
+			if r.Action == "create" || r.Action == "create_shared" {
 				code := rand.Text()
 				args["c"] = digest(code)
-				if err := once(`INSERT INTO friend_links(owner,code,expires) VALUES({:u},{:c},unixepoch()+86400)
-        ON CONFLICT(owner) DO UPDATE SET code=excluded.code,expires=excluded.expires`); err != nil {
+				args["sealed"] = ""
+				if r.Action == "create_shared" {
+					key, err := inviteKey(tx, true)
+					if err != nil {
+						return err
+					}
+					sealed, err := security.Encrypt([]byte(code), key)
+					if err != nil {
+						return err
+					}
+					args["sealed"] = sealed
+					result["reusable"] = true
+				}
+				if err := once(`INSERT INTO friend_links(owner,code,expires,sealed)
+                  VALUES({:u},{:c},CASE WHEN {:sealed}='' THEN unixepoch()+86400 ELSE 0 END,{:sealed})
+                  ON CONFLICT(owner) DO UPDATE SET code=excluded.code,expires=excluded.expires,sealed=excluded.sealed`); err != nil {
 					return err
 				}
 				result["link_version"] = digest(code)[:16]
-				result["url"] = "https://aniparser.site/invite/#" + code
+				result["url"] = invitePrefix + code
 				return nil
 			}
 			if len(r.Code) != 26 {
@@ -130,7 +159,7 @@ func friends(e *core.RequestEvent) error {
 			}
 			args["c"] = digest(r.Code)
 			var owner string
-			if err := query(`SELECT coalesce(max(l.owner),'') FROM friend_links l WHERE code={:c} AND expires>unixepoch()
+			if err := query(`SELECT coalesce(max(l.owner),'') FROM friend_links l WHERE code={:c} AND (expires>unixepoch() OR sealed<>'')
     AND NOT EXISTS(SELECT 1 FROM blocked_accounts WHERE owner=l.owner)`).Row(&owner); err != nil {
 				return err
 			}
@@ -164,7 +193,7 @@ func friends(e *core.RequestEvent) error {
 			if total >= 100 {
 				return e.Error(422, "Friend limit", nil)
 			}
-			if err := once("DELETE FROM friend_links WHERE code={:c}"); err != nil {
+			if _, err := query("DELETE FROM friend_links WHERE code={:c} AND sealed=''").Execute(); err != nil {
 				return err
 			}
 			args["id"] = rand.Text()

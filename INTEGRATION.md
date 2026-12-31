@@ -678,8 +678,9 @@ login, getAccount, syncNow, subscribeSync, unsubscribeSync, revokeDevice и logo
 | action | Аргументы и результат |
 | --- | --- |
 | list | Возвращает `people[]` с полями `relation, username, display_name, state` (incoming, outgoing, friend), `suggestions[]` с полями `suggestion, relation, anime_id, title, mine, thanked`, срок ссылки `expires` в Unix-секундах (0 при отсутствии) и `link_version` для сравнения с локальной ссылкой. |
-| create, revoke | Создание заменяет прошлую ссылку и возвращает `url` и `link_version`. Отзыв аннулирует действующую ссылку. |
-| preview, request | `code` из фрагмента ссылки. Просмотр возвращает username, display_name и avatar. Только request расходует ссылку и создаёт заявку. |
+| create_shared, list_shared | Создание или замена бессрочного приглашения. list_shared возвращает список как list и активную ссылку владельца в url. Для многоразовой ссылки reusable=true и expires=0. В обычном list код отсутствует, для совместимости со старыми клиентами expires положителен при активной ссылке. |
+| create, revoke | Старый create по-прежнему создаёт одноразовое приглашение на 24 часа. Любое создание заменяет предыдущую ссылку. revoke отключает ссылку любого типа, сохраняя отправленные заявки. |
+| preview, request | `code` из фрагмента ссылки. Просмотр возвращает username, display_name и avatar. request создаёт заявку и расходует только одноразовую ссылку. Повторная заявка от того же человека при существующей связи возвращает 409. |
 | accept, decline, cancel, remove | `relation`. Автор ссылки принимает или отклоняет заявку, заявитель отменяет её. Удалить дружбу может любой участник. |
 | recommend | `relation, anime_id, title` для подтверждённого друга. Название до 240 символов. |
 | thank, dismiss | `suggestion`. Поблагодарить может получатель, удалить у обоих может любой участник. |

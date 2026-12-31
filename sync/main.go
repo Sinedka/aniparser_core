@@ -283,6 +283,7 @@ func main() {
 	core.AppMigrations.Register(migratePanel, nil, "1798600002_panel.go")
 	core.AppMigrations.Register(migrateFriends, nil, "1798600003_friends.go")
 	core.AppMigrations.Register(migrateNotifications, nil, "1798600004_notifications.go")
+	core.AppMigrations.Register(migrateInvites, nil, "1798600005_reusable_invites.go")
 	app := pocketbase.New()
 	app.OnRecordAuthRequest("users").BindFunc(login)
 	app.OnRecordAuthWithOAuth2Request("users").BindFunc(func(e *core.RecordAuthWithOAuth2RequestEvent) error {

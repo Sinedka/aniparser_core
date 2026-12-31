@@ -50,6 +50,29 @@ try:
     a,b=start('Alice'),start('Борис')
     time.sleep(3.2)
     c=start('Света')
+    shared=a('create_shared')['url']
+    shared_code=shared.split('#')[1]
+    assert a('list_shared')['url']==shared and a('list_shared')['expires']==0
+    assert 'url' not in a('list') and 'url' not in b('list_shared')
+    b('request',code=shared_code)
+    b('request',409,code=shared_code)
+    assert c('preview',code=shared_code)['display_name']=='Alice'
+    c('request',code=shared_code)
+    assert a('list_shared')['url']==shared
+    assert len(a('inbox')['notifications'])==2
+    new_shared=a('create_shared')['url']
+    assert shared!=new_shared
+    b('preview',410,code=shared_code)
+    links=a('list_shared')['people']
+    assert len(links)==2 and all(p['state']=='incoming' for p in links)
+    a('accept',relation=links[0]['relation'])
+    a('decline',relation=links[1]['relation'])
+    assert len(a('list')['people'])==1
+    a('remove',relation=links[0]['relation'])
+    a('revoke')
+    c('request',410,code=new_shared.split('#')[1])
+    assert 'url' not in a('list_shared')
+    print('PASS shared invite, owner recovery, unique applicants, rotation, independent approval, revocation')
     code=link(a)
     a('preview',400,code=code)
     assert b('preview',code=code)['display_name']=='Alice'
