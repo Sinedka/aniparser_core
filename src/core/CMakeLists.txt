@@ -17,7 +17,7 @@ target_sources(core
     PUBLIC
         FILE_SET HEADERS
         BASE_DIRS .
-        FILES core.hpp callback_queue.hpp
+        FILES core.hpp callback_queue.hpp download_progress.hpp
 )
 
 target_include_directories(core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
@@ -35,3 +35,4 @@ option(ANIPARSER_SYNC_TEST "Allow disposable test backend override" OFF)
 if(ANIPARSER_SYNC_TEST)
   target_compile_definitions(core PRIVATE ANIPARSER_SYNC_TEST)
 endif()
+add_subdirectory(policy)

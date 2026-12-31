@@ -40,3 +40,20 @@ login, getAccount, syncNow, subscribeSync, unsubscribeSync, revokeDevice и logo
 доступны через общий протокол. Для сборки нужны SQLite3 и на Linux libsecret-1.
 
 Методы IPC v4 `getAuthProviders`, `beginOAuth`, `finishOAuth` и `updateProfile` описаны в [контракте аккаунтов](../../docs/SYNC.md).
+
+### Управление скачанными сериями
+
+Оба транспорта используют общий диспетчер. Параметр `sequential: true`
+команды `downloadVideos` выбирает последовательную загрузку. Ответ
+`getDownloadStatus` содержит `episode_progress` в порядке запроса и
+булево поле `retryable`. Операции ниже используют обычный конверт IPC v4.
+
+| Метод | Параметры и результат |
+| --- | --- |
+| `listDownloads` | Возвращает `files` с полями `anime_id`, `title`, `player`, `dubber`, `episode`, `path`, `watched`. |
+| `interruptDownload` | Принимает `job_id`. Общая передача продолжается для остальных клиентов. |
+| `setDownloadWatched` | Принимает `anime_id`, массив `paths` из 1–1000 путей и булево `watched`. Все пути должны принадлежать этому тайтлу. Изменения записываются вместе. |
+| `removeDownload` | Принимает `anime_id` и `path` из `listDownloads`. Удаляет запись и файл, если серия не загружается. |
+
+Метки просмотра скачанных файлов общие для устройства. Старые записи без
+массива `watched` читаются как непросмотренные до импорта меток клиента.

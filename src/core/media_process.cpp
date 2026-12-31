@@ -12,9 +12,13 @@
 #include <windows.h>
 #else
 #include <fcntl.h>
+#include <signal.h>
 #include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
+
+#include <chrono>
+#include <thread>
 extern char** environ;
 #endif
 
@@ -115,17 +119,39 @@ yani::Result<int> execute(std::vector<std::string> &args,
   std::vector<char*> argv;
   for (auto &arg : args) argv.push_back(arg.data());
   argv.push_back(nullptr);
+  if (aniparser::interrupted()) return failure("Download interrupted");
+  posix_spawnattr_t attributes;
+  if (posix_spawnattr_init(&attributes))
+    return failure("Cannot prepare media process");
+  struct SpawnAttributes {
+    posix_spawnattr_t* value;
+    ~SpawnAttributes() { posix_spawnattr_destroy(value); }
+  } attributes_cleanup{&attributes};
+  if (posix_spawnattr_setpgroup(&attributes, 0) ||
+      posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETPGROUP))
+    return failure("Cannot isolate media process");
   pid_t pid;
-  err = posix_spawnp(&pid, args.front().c_str(), &actions, nullptr, argv.data(),
-                     environ);
+  err = posix_spawnp(&pid, args.front().c_str(), &actions, &attributes,
+                     argv.data(), environ);
   if (err)
     return failure("Cannot start " + args.front() + ": " +
                    std::generic_category().message(err));
   int status;
   pid_t waited;
-  do {
-    waited = waitpid(pid, &status, 0);
-  } while (waited < 0 && errno == EINTR);
+  // Keep the child unreaped until after the last signal, so its PID cannot
+  // be reused. yt-dlp and any FFmpeg child belong to the same process group.
+  unsigned stopping = 0;
+  for (;;) {
+    waited = waitpid(pid, &status, aniparser::media_interrupt ? WNOHANG : 0);
+    if (waited < 0 && errno == EINTR) continue;
+    if (waited != 0) break;
+    if (aniparser::interrupted()) {
+      if (stopping == 0) kill(-pid, SIGTERM);
+      if (++stopping == 10) kill(-pid, SIGKILL);
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  }
+  if (aniparser::interrupted()) return failure("Download interrupted");
   if (waited < 0 || !WIFEXITED(status))
     return failure(args.front() + " did not exit normally");
   return WEXITSTATUS(status);
@@ -138,10 +164,22 @@ void classify(std::string line, yani::ApiError &error) {
   std::ranges::transform(line, line.begin(), [](unsigned char c) {
     return c >= 'A' && c <= 'Z' ? c + 32 : c;
   });
+  // Keep the diagnostic category, never the path or signed stream URL.
+  if (line.contains("no space left on device") ||
+      line.contains("disk quota exceeded")) {
+    error.message = "No space left on device";
+    error.status = 0;
+    error.network_failure = false;
+    return;
+  }
   if (line.contains("permission denied") ||
-      line.contains("no space left on device") ||
-      line.contains("read-only file system") ||
-      line.contains("error opening output")) {
+      line.contains("read-only file system")) {
+    error.message = "Permission denied";
+    error.status = 0;
+    error.network_failure = false;
+    return;
+  }
+  if (line.contains("error opening output")) {
     error.status = 0;
     error.network_failure = false;
     return;
@@ -193,7 +231,14 @@ yani::Result<void> aniparser::runMediaTool(std::vector<std::string> args,
     input.seekg(std::max<std::streamoff>(0, size - 65536));
     for (std::string line; std::getline(input, line);) {
       std::cerr << "[download] " << line << '\n';
-      if (reads_network) classify(line, error);
+      if (reads_network || line.contains("No space left") ||
+          line.contains("Permission denied") ||
+          line.contains("Read-only file system") ||
+          line.contains("Disk quota exceeded"))
+        classify(line, error);
+      if (error.message == "No space left on device" ||
+          error.message == "Permission denied")
+        break;
     }
   }
   if (error.status)

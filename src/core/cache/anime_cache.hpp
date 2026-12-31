@@ -39,6 +39,7 @@ class AnimeCache {
   };
 
   SubscribeResult subscribe(std::int64_t anime_id, Callback callback);
+  void unpinOffline(std::int64_t anime_id);
   void restoreOffline(const yani::AnimeResult &anime);
   bool unsubscribe(SubscriptionId subscription_id);
   bool needsFullRefresh(std::int64_t anime_id) const;

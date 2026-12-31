@@ -83,6 +83,14 @@ AnimeCache::SubscribeResult AnimeCache::subscribe(std::int64_t anime_id,
   return result;
 }
 
+void AnimeCache::unpinOffline(std::int64_t id) {
+  auto it = entries_.find(id);
+  if (it == entries_.end() || !it->second->offline) return;
+  it->second->offline = false;
+  --offline_count_;
+  queueIfUnused(id, *it->second);
+}
+
 void AnimeCache::restoreOffline(const yani::AnimeResult &anime) {
   auto* entry = findOrCreate(anime.anime_id);
   if (!entry->offline) {

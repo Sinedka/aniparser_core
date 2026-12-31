@@ -121,7 +121,9 @@ worker соединения. Детали распознавания и прео
 
 Оба транспорта обрабатывают постановку задач `downloadVideos` и чтение
 их состояния `getDownloadStatus` в общем
-диспетчере IPC. Ответ и параметры описаны в [INTEGRATION.md](../INTEGRATION.md).
+диспетчере IPC. В нём также реализованы `listDownloads`, `interruptDownload`,
+`setDownloadWatched` и `removeDownload`. См. [управление скачанными сериями](../src/server/IPC.md#управление-скачанными-сериями)
+и [руководство по подключению](../INTEGRATION.md).
 
 ## Аккаунты и синхронизация
 

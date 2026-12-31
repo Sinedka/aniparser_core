@@ -775,14 +775,37 @@ void process(Server &server,
       client->send(reply);
     } else if (method == "downloadVideos") {
       const auto result = server.downloadVideos(
-          request.at("anime_id").get<std::int64_t>(),
+          aniparser::ipc::integer(request.at("anime_id"), 1),
           request.at("player").get<std::string>(),
           request.at("dubber").get<std::string>(),
-          request.at("episodes").get<std::vector<std::string>>());
+          request.at("episodes").get<std::vector<std::string>>(),
+          request.value("sequential", false));
       if (!result) throw OperationError(result.error());
       auto reply = ok(id);
       reply["job_id"] = *result;
       client->send(reply);
+    } else if (method == "listDownloads") {
+      auto reply = ok(id);
+      reply["files"] = server.listDownloads();
+      client->send(reply);
+    } else if (method == "interruptDownload") {
+      const auto result = server.interruptDownload(
+          aniparser::ipc::integer(request.at("job_id"), 1));
+      if (!result) throw OperationError(result.error());
+      client->send(ok(id));
+    } else if (method == "setDownloadWatched") {
+      const auto result = server.setDownloadWatched(
+          aniparser::ipc::integer(request.at("anime_id"), 1),
+          request.at("paths").get<std::vector<std::string>>(),
+          request.at("watched").get<bool>());
+      if (!result) throw OperationError(result.error());
+      client->send(ok(id));
+    } else if (method == "removeDownload") {
+      const auto result = server.removeDownload(
+          aniparser::ipc::integer(request.at("anime_id"), 1),
+          request.at("path").get<std::string>());
+      if (!result) throw OperationError(result.error());
+      client->send(ok(id));
     } else if (method == "getDownloadStatus") {
       const auto job_id = aniparser::ipc::integer(request.at("job_id"), 1);
       const auto result = server.getDownloadStatus(job_id);
@@ -791,6 +814,8 @@ void process(Server &server,
       reply["job_id"] = job_id;
       reply["state"] = result->state;
       reply["remaining"] = result->remaining;
+      reply["episode_progress"] = result->episode_progress;
+      reply["retryable"] = result->error && result->error->retryableNetwork();
       reply["files"] = Json::array();
       for (const auto &path : result->files)
         reply["files"].push_back(path.empty() ? Json(nullptr) : Json(path));

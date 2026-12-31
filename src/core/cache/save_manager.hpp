@@ -23,9 +23,11 @@ class SaveManager {
     yani::AnimeResult anime;
     std::string download_title;
     std::set<std::array<std::string, 3>> episodes;
+    std::set<std::array<std::string, 3>> watched;
   };
   yani::Result<std::optional<OfflineAnime>>
   loadOfflineAnime(std::int64_t id) const;
+  yani::Result<void> removeOfflineAnime(std::int64_t id) const;
   void visitOfflineAnime(
       const std::function<void(const yani::AnimeResult &)> &visit) const;
   yani::Result<void> saveOfflineAnime(const OfflineAnime &record) const;

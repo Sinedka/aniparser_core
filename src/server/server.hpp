@@ -45,6 +45,19 @@ class Server {
   }
   void unsubscribeAppSettings(std::uint64_t id) { core_.unsubscribeAppSettings(id); }
 
+  yani::Result<void> setDownloadWatched(std::int64_t anime_id,
+                                        const std::vector<std::string> &paths,
+                                        bool watched) {
+    return core_.setDownloadWatched(anime_id, paths, watched);
+  }
+  nlohmann::json listDownloads() { return core_.listDownloads(); }
+  yani::Result<void> interruptDownload(std::int64_t id) {
+    return core_.interruptDownload(id);
+  }
+  yani::Result<void> removeDownload(std::int64_t anime_id,
+                                    const std::string &path) {
+    return core_.removeDownload(anime_id, path);
+  }
   yani::Result<Core::DownloadStatus> getDownloadStatus(std::int64_t id) const {
     return core_.getDownloadStatus(id);
   }
@@ -52,8 +65,9 @@ class Server {
   downloadVideos(std::int64_t anime_id,
                  const std::string &player,
                  const std::string &dubber,
-                 const std::vector<std::string> &episodes) {
-    return core_.downloadVideos(anime_id, player, dubber, episodes);
+                 const std::vector<std::string> &episodes,
+                 bool sequential = false) {
+    return core_.downloadVideos(anime_id, player, dubber, episodes, sequential);
   }
 
   AnimeSubscriptionId subscribeAnime(std::int64_t anime_id,

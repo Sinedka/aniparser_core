@@ -303,6 +303,13 @@ std::string offline_filename(std::int64_t id) {
 }
 } // namespace
 
+yani::Result<void> SaveManager::removeOfflineAnime(std::int64_t id) const {
+  std::error_code ec;
+  std::filesystem::remove(data_directory_ / offline_filename(id), ec);
+  if (ec) return std::unexpected(yani::ApiError{.message = ec.message()});
+  return {};
+}
+
 void SaveManager::visitOfflineAnime(
     const std::function<void(const yani::AnimeResult &)> &visit) const {
   if (data_directory_.empty()) return;
@@ -355,6 +362,11 @@ SaveManager::loadOfflineAnime(std::int64_t id) const {
         .anime = doc.at("anime").get<yani::AnimeResult>(),
         .download_title = doc.at("download_title").get<std::string>(),
         .episodes = doc.at("episodes").get<decltype(OfflineAnime::episodes)>()};
+    if (doc.contains("watched")) {
+      doc.at("watched").get_to(record.watched);
+      if (!std::ranges::includes(record.episodes, record.watched))
+        throw std::runtime_error("Invalid watched episode");
+    }
     if (record.download_title.empty())
       throw std::runtime_error("Missing download title");
     return record;
@@ -370,7 +382,8 @@ SaveManager::saveOfflineAnime(const OfflineAnime &record) const {
                           {{"version", 1},
                            {"anime", record.anime},
                            {"download_title", record.download_title},
-                           {"episodes", record.episodes}});
+                           {"episodes", record.episodes},
+                           {"watched", record.watched}});
 }
 
 yani::Result<void> SaveManager::writeStorageFile(const char* filename,

@@ -3,6 +3,7 @@
 #include <api.hpp>
 
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
@@ -134,15 +135,24 @@ class Core {
   struct DownloadStatus {
     std::string state = "queued";
     std::vector<std::string> files;
+    std::vector<nlohmann::json> episode_progress;
     std::size_t remaining = 0;
     std::optional<yani::ApiError> error;
   };
+  nlohmann::json listDownloads();
+  yani::Result<void> setDownloadWatched(std::int64_t anime_id,
+                                        const std::vector<std::string> &paths,
+                                        bool watched);
+  yani::Result<void> interruptDownload(std::int64_t id);
+  yani::Result<void> removeDownload(std::int64_t anime_id,
+                                    const std::string &path);
   yani::Result<DownloadStatus> getDownloadStatus(std::int64_t job_id) const;
   yani::Result<std::int64_t>
   downloadVideos(std::int64_t anime_id,
                  const std::string &player,
                  const std::string &dubber,
-                 const std::vector<std::string> &episodes);
+                 const std::vector<std::string> &episodes,
+                 bool sequential = false);
   Core();
   explicit Core(ApiBackend backend);
   ~Core();
@@ -348,6 +358,9 @@ class Core {
       std::tuple<std::int64_t, std::string, std::string, std::string>;
   struct EpisodeTransfer {
     bool running = false;
+    std::filesystem::path progress_directory;
+    std::shared_ptr<std::atomic_bool> interrupted =
+        std::make_shared<std::atomic_bool>(false);
     std::vector<std::pair<std::int64_t, std::size_t>> listeners;
   };
   mutable std::mutex download_mutex_;
@@ -359,9 +372,12 @@ class Core {
   std::int64_t next_download_id_ = 0;
   static constexpr std::size_t download_capacity_ = 2048;
   TaskPool download_workers_{8, download_capacity_};
+  // Ordered batches share one FIFO, including batches split at the IPC limit.
+  TaskPool sequential_downloads_{1, download_capacity_};
   void run_download(const EpisodeKey &key, DownloadBatch &batch);
   yani::Result<std::string> download_episode(DownloadBatch &batch,
-                                             const std::string &episode);
+                                             const std::string &episode,
+                                             const EpisodeKey &key);
   yani::Result<yani::AnimeResult> prepare_download(DownloadBatch &batch);
   SaveManager save_manager_;
   void load_app_settings();

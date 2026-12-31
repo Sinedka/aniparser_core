@@ -4,6 +4,7 @@
 #include <system_error>
 
 #include "core.hpp"
+#include "download_progress.hpp"
 #include "media_process.hpp"
 
 namespace fs = std::filesystem;
@@ -45,33 +46,70 @@ std::string path_argument(const fs::path &path) {
   return {utf8.begin(), utf8.end()};
 }
 
+fs::path episode_path(const SaveManager &manager,
+                      const std::array<std::string, 3> &selection,
+                      const std::string &title) {
+  const auto &[player, dubber, episode] = selection;
+  auto name = component(title), p = component(player), d = component(dubber);
+  return fs::absolute(manager.dataDirectory()) / "downloads" / utf8_path(name) /
+         utf8_path(p) / utf8_path(d) /
+         utf8_path(name + "-" + p + "-" + d + "-" + component(episode) +
+                   ".mp4");
+}
+
 yani::Result<void>
 remux(std::string url,
       const fs::path &target,
+      const std::string &resume_key,
+      const std::function<void(const fs::path &)> &track,
       const std::function<yani::Result<void>(const fs::path &)> &publish) {
   if (url.starts_with("//")) url = "https:" + url;
   if ((!url.starts_with("https://") && !url.starts_with("http://")) ||
       url.find_first_of("\"\r\n") != std::string::npos || url.contains('\0'))
     return failure("Invalid stream URL");
-  // Exclusive scratch directory on the destination filesystem. A reader can
-  // only see the final MP4 after ffmpeg has closed it successfully.
+  // The core serializes transfers per episode. Keep yt-dlp's .part and
+  // .ytdl checkpoint together across retries, even after process death.
+#ifdef __ANDROID__
+  const auto scratch = target.parent_path() / utf8_path(resume_key);
+  fs::create_directories(scratch);
+  fs::remove(scratch / "video.mp4");
+  fs::remove(scratch / "media.progress");
+#else
+  (void)resume_key;
   auto scratch = target.parent_path() / ".download-tmp";
   for (unsigned i = 0; !fs::create_directory(scratch); ++i)
     scratch = target.parent_path() / (".download-tmp-" + std::to_string(i));
+#endif
   struct Cleanup {
     fs::path path;
+    const std::function<void(const fs::path &)> &track;
+    bool published = false;
     ~Cleanup() {
+      track({});
+#ifdef __ANDROID__
+      if (!published) return;
+#endif
       std::error_code ec;
       fs::remove_all(path, ec);
     }
-  } cleanup{scratch};
+  } cleanup{scratch, track};
+  track(scratch);
   auto temp = scratch / "video.mp4";
+#ifdef __ANDROID__
+  // Native HTTP also supports byte-range resume for direct MP4 links.
+  constexpr bool staged = true;
+#else
   const auto url_path =
       std::string_view(url).substr(0, url.find_first_of("?#"));
-  std::vector<std::string> args{"ffmpeg", "-nostdin", "-loglevel", "warning"};
-  const bool hls = url_path.ends_with(".m3u8");
+  const bool staged = url_path.ends_with(".m3u8");
+#endif
+  const auto progress = scratch / "media.progress";
+  std::vector<std::string> args{
+      "ffmpeg",  "-nostdin", "-loglevel", "info",
+      "-xerror", "-nostats", "-progress", path_argument(progress)};
+  fs::path input;
   const auto log = scratch / "media.log";
-  if (hls) {
+  if (staged) {
     // The native downloader reassembles fragments in playlist order, including
     // when an earlier fragment finishes after a later one.
     auto fetched = aniparser::runMediaTool({"yt-dlp",
@@ -83,6 +121,8 @@ remux(std::string url,
                                             "--no-cache-dir",
                                             "--quiet",
                                             "--no-progress",
+                                            "--continue",
+                                            "--part",
                                             "--downloader",
                                             "m3u8:native",
                                             "--concurrent-fragments",
@@ -106,7 +146,7 @@ remux(std::string url,
                                             url},
                                            log, true);
     if (!fetched) return fetched;
-    fs::path input;
+
     for (const auto &item : fs::directory_iterator(scratch)) {
       if (item.path().stem() == "source" && item.is_regular_file()) {
         if (!input.empty()) return failure("Ambiguous HLS output");
@@ -118,15 +158,27 @@ remux(std::string url,
                 {"-protocol_whitelist", "file", "-format_whitelist",
                  "mpegts,mov,matroska,webm", "-i", path_argument(input)});
   } else {
-    args.insert(args.end(),
-                {"-xerror", "-rw_timeout", "30000000", "-protocol_whitelist",
-                 "http,https,tcp,tls,crypto", "-i", url});
+    args.insert(args.end(), {"-rw_timeout", "30000000", "-protocol_whitelist",
+                             "http,https,tcp,tls,crypto", "-i", url});
   }
   args.insert(args.end(), {"-map", "0:v:0", "-map", "0:a:0?", "-c", "copy",
                            "-f", "mp4", path_argument(temp)});
-  auto muxed = aniparser::runMediaTool(std::move(args), log, !hls);
-  if (!muxed) return muxed;
-  return publish(temp);
+  auto muxed = aniparser::runMediaTool(std::move(args), log, !staged);
+  if (!muxed || !fs::is_regular_file(temp) || !fs::file_size(temp) ||
+      aniparser::incomplete_download(scratch)) {
+    // A fully assembled but damaged input would otherwise be reused by yt-dlp.
+    if (staged && !aniparser::interrupted() &&
+        (muxed ||
+         muxed.error().message == "ffmpeg failed to process the video")) {
+      std::error_code ignored;
+      fs::remove(input, ignored);
+    }
+    if (!muxed) return muxed;
+    return failure("Incomplete video");
+  }
+  auto result = publish(temp);
+  cleanup.published = result.has_value();
+  return result;
 }
 
 } // namespace
@@ -189,48 +241,71 @@ yani::Result<yani::AnimeResult> Core::prepare_download(DownloadBatch &batch) {
 }
 
 yani::Result<std::string> Core::download_episode(DownloadBatch &batch,
-                                                 const std::string &episode) {
+                                                 const std::string &episode,
+                                                 const EpisodeKey &key) {
+  if (aniparser::interrupted()) return failure("Download interrupted");
   std::call_once(batch.prepare_once,
                  [&] { batch.anime = prepare_download(batch); });
   if (!batch.anime) return std::unexpected(batch.anime.error());
   const auto anime_id = batch.anime_id;
   const auto &player = batch.player;
   const auto &dubber = batch.dubber;
-  const auto path_for = [&](const std::string &title) {
-    auto name = component(title), p = component(player), d = component(dubber);
-    return fs::absolute(save_manager_.dataDirectory()) / "downloads" /
-           utf8_path(name) / utf8_path(p) / utf8_path(d) /
-           utf8_path(name + "-" + p + "-" + d + "-" + component(episode) +
-                     ".mp4");
-  };
   fs::path file;
+  const auto reusable = [&](const fs::path &path) {
+    if (!fs::is_regular_file(path)) return false;
+#ifdef __ANDROID__
+    // Earlier mobile builds could publish a truncated MP4 under this path.
+    return fs::is_regular_file(path.string() + ".verified");
+#else
+    return true;
+#endif
+  };
   const std::array selection{player, dubber, episode};
   {
     std::lock_guard storage(offline_mutex_);
     auto current = save_manager_.loadOfflineAnime(anime_id);
     if (!current) return std::unexpected(current.error());
-    file = path_for(*current ? (*current)->download_title : batch.title);
-    if (*current && (*current)->episodes.contains(selection) &&
-        fs::is_regular_file(file))
-      return path_argument(file);
-    if (fs::exists(file))
+    file = episode_path(save_manager_, selection,
+                        *current ? (*current)->download_title : batch.title);
+    const bool known = *current && (*current)->episodes.contains(selection);
+    if (known && reusable(file)) return path_argument(file);
+    if (fs::exists(file) && !(known && fs::is_regular_file(file)))
       return failure("Download path already occupied: " + file.string());
   }
-  std::string url;
+  std::string url, quality;
   for (const auto &video : batch.anime->videos) {
     if (video.data.player != player || video.data.dubbing != dubber ||
         video.number != episode || !yani::supportsVideo(video.iframe_url))
       continue;
     auto options = backend_.videoOptions(video.iframe_url);
     if (!options) return std::unexpected(options.error());
-    if (!options->empty()) url = options->front().url;
+    if (!options->empty()) {
+      url = options->front().url;
+      quality = options->front().quality;
+    }
     break;
   }
   if (url.empty()) return failure("No video for episode " + episode);
+  if (aniparser::interrupted()) return failure("Download interrupted");
   fs::create_directories(file.parent_path());
-  auto written =
-      remux(url, file, [&](const fs::path &temp) -> yani::Result<void> {
+  auto written = remux(
+      url, file,
+      ".download-part-" + std::to_string(anime_id) + "-" + component(episode),
+      [&](const fs::path &scratch) {
+        std::lock_guard lock(download_mutex_);
+        auto &transfer = transfers_.at(key);
+        transfer.progress_directory = scratch;
+        if (!scratch.empty()) {
+          for (const auto &[id, index] : transfer.listeners) {
+            auto &progress = download_jobs_.at(id).episode_progress[index];
+            progress["quality"] = quality;
+            progress["scratch"] = path_argument(scratch);
+          }
+        }
+      },
+      [&](const fs::path &temp) -> yani::Result<void> {
         std::lock_guard storage(offline_mutex_);
+        if (aniparser::interrupted()) return failure("Download interrupted");
         auto current = save_manager_.loadOfflineAnime(anime_id);
         if (!current) return std::unexpected(current.error());
         if (!*current) {
@@ -242,9 +317,11 @@ yani::Result<std::string> Core::download_episode(DownloadBatch &batch,
               .anime = latest ? std::move(*latest) : *batch.anime,
               .download_title = batch.title});
         }
-        file = path_for((*current)->download_title);
+        file =
+            episode_path(save_manager_, selection, (*current)->download_title);
         fs::create_directories(file.parent_path());
-        if (fs::exists(file))
+        if (fs::exists(file) && (!(*current)->episodes.contains(selection) ||
+                                 !fs::is_regular_file(file)))
           return failure("Download path already occupied: " + file.string());
         (*current)->episodes.insert(selection);
         auto pinned = save_manager_.saveOfflineAnime(**current);
@@ -254,6 +331,10 @@ yani::Result<std::string> Core::download_episode(DownloadBatch &batch,
         }
         if (!pinned) return pinned;
         fs::rename(temp, file);
+#ifdef __ANDROID__
+        std::ofstream marker(file.string() + ".verified");
+        marker << "1";
+#endif
         return {};
       });
   if (!written) return std::unexpected(written.error());
@@ -264,7 +345,8 @@ yani::Result<std::int64_t>
 Core::downloadVideos(std::int64_t anime_id,
                      const std::string &player,
                      const std::string &dubber,
-                     const std::vector<std::string> &episodes) {
+                     const std::vector<std::string> &episodes,
+                     bool sequential) {
   if (anime_id <= 0 || player.empty() || dubber.empty() || episodes.empty() ||
       episodes.size() > 1000 ||
       std::ranges::any_of(episodes, &std::string::empty))
@@ -290,6 +372,7 @@ Core::downloadVideos(std::int64_t anime_id,
   DownloadStatus status;
   status.remaining = episodes.size();
   status.files.resize(episodes.size());
+  status.episode_progress.resize(episodes.size(), {{"state", "queued"}});
   std::list<std::function<void()>> work;
   // Schedule new transfers in request order. Existing transfers serve every
   // listener, even if a different client owns the original request.
@@ -316,10 +399,15 @@ Core::downloadVideos(std::int64_t anime_id,
     for (const auto &[key, indices] : positions) {
       auto &transfer = transfers_[key];
       if (transfer.running) status.state = "running";
-      for (auto index : indices) transfer.listeners.emplace_back(id, index);
+      for (auto index : indices) {
+        transfer.listeners.emplace_back(id, index);
+        if (transfer.running)
+          status.episode_progress[index]["state"] = "running";
+      }
     }
     download_jobs_.emplace(id, std::move(status));
-    if (!download_workers_.submitBatch(std::move(work))) {
+    auto &workers = sequential ? sequential_downloads_ : download_workers_;
+    if (!workers.submitBatch(std::move(work))) {
       undo();
       return failure("Download queue is full or stopping");
     }
@@ -330,24 +418,160 @@ Core::downloadVideos(std::int64_t anime_id,
   return id;
 }
 
+yani::Result<void> Core::interruptDownload(std::int64_t id) {
+  std::lock_guard lock(download_mutex_);
+  if (!download_jobs_.contains(id)) return failure("Unknown download job ID");
+  for (auto &[key, transfer] : transfers_) {
+    auto &listeners = transfer.listeners;
+    if (std::ranges::all_of(
+            listeners, [id](const auto &entry) { return entry.first == id; })) {
+      transfer.interrupted->store(true);
+      continue;
+    }
+    // A shared transfer continues for its other listeners.
+    auto &job = download_jobs_.at(id);
+    std::erase_if(listeners, [&](const auto &entry) {
+      if (entry.first != id) return false;
+      job.episode_progress[entry.second] = {{"state", "failed"}};
+      job.error = yani::ApiError{.message = "Download interrupted"};
+      if (--job.remaining == 0) {
+        job.state = "failed";
+        finished_downloads_.push_back(id);
+        if (finished_downloads_.size() > 128) {
+          download_jobs_.erase(finished_downloads_.front());
+          finished_downloads_.pop_front();
+        }
+      }
+      return true;
+    });
+  }
+  download_retry_cv_.notify_all();
+  return {};
+}
+
+nlohmann::json Core::listDownloads() {
+  std::lock_guard storage(offline_mutex_);
+  auto files = nlohmann::json::array();
+  save_manager_.visitOfflineAnime([&](const auto &anime) {
+    auto record = save_manager_.loadOfflineAnime(anime.anime_id);
+    if (!record || !*record) return;
+    for (const auto &selection : (*record)->episodes) {
+      const auto &[player, dubber, episode] = selection;
+      const auto file =
+          episode_path(save_manager_, selection, (*record)->download_title);
+      std::error_code ec;
+      if (!fs::is_regular_file(file, ec)) {
+        // Process death between the reversible rename and metadata commit.
+        const auto staged = file.string() + ".deleting";
+        if (!fs::is_regular_file(staged, ec)) continue;
+        fs::rename(staged, file, ec);
+        if (ec) continue;
+      }
+      files.push_back({{"anime_id", anime.anime_id},
+                       {"title", anime.title},
+                       {"player", player},
+                       {"dubber", dubber},
+                       {"episode", episode},
+                       {"watched", (*record)->watched.contains(selection)},
+                       {"path", path_argument(file)}});
+    }
+  });
+  return files;
+}
+
+yani::Result<void>
+Core::setDownloadWatched(std::int64_t anime_id,
+                         const std::vector<std::string> &paths,
+                         bool watched) {
+  if (paths.empty() || paths.size() > 1000)
+    return failure("Expected 1 to 1000 paths");
+  std::lock_guard storage(offline_mutex_);
+  auto current = save_manager_.loadOfflineAnime(anime_id);
+  if (!current) return std::unexpected(current.error());
+  if (!*current) return failure("Missing offline anime record");
+  auto &record = **current;
+  std::unordered_set<std::string> pending(paths.begin(), paths.end());
+  for (const auto &selection : record.episodes) {
+    auto path = episode_path(save_manager_, selection, record.download_title);
+    if (!pending.erase(path_argument(path))) continue;
+    if (watched) record.watched.insert(selection);
+    else record.watched.erase(selection);
+  }
+  if (!pending.empty()) return failure("Unknown offline file");
+  return save_manager_.saveOfflineAnime(record);
+}
+
+// Resolve against the stored episode selection. A client cannot supply an
+// arbitrary path to unlink, even inside the service data directory.
+yani::Result<void> Core::removeDownload(std::int64_t anime_id,
+                                        const std::string &path) {
+  std::lock_guard lock(download_mutex_);
+  std::lock_guard storage(offline_mutex_);
+  auto current = save_manager_.loadOfflineAnime(anime_id);
+  if (!current) return std::unexpected(current.error());
+  if (!*current) return failure("Missing offline anime record");
+  for (const auto &selection : (*current)->episodes) {
+    const auto &[player, dubber, episode] = selection;
+    const auto file =
+        episode_path(save_manager_, selection, (*current)->download_title);
+    if (path_argument(file) != path) continue;
+    if (transfers_.contains({anime_id, player, dubber, episode}))
+      return failure("Episode is downloading");
+    // Keep the bytes recoverable until the metadata transaction commits.
+    std::error_code ec;
+    const auto staged = file.string() + ".deleting";
+    const bool present = fs::is_regular_file(file, ec);
+    if (ec && ec != std::errc::no_such_file_or_directory)
+      return failure(ec.message());
+    if (present) {
+      fs::rename(file, staged, ec);
+      if (ec) return failure(ec.message());
+    }
+    (*current)->watched.erase(selection);
+    (*current)->episodes.erase(selection);
+    const bool last = (*current)->episodes.empty();
+    auto result = last ? save_manager_.removeOfflineAnime(anime_id)
+                       : save_manager_.saveOfflineAnime(**current);
+    if (!result && !(result.error().data.is_object() &&
+                     result.error().data.value("committed", false))) {
+      if (present) fs::rename(staged, file, ec);
+      return result;
+    }
+    fs::remove(staged, ec);
+    fs::remove(file.string() + ".verified", ec);
+    if (last) {
+      std::lock_guard cache(mutex_);
+      anime_cache_.unpinOffline(anime_id);
+    }
+    return {};
+  }
+  return failure("Unknown offline file");
+}
+
 void Core::run_download(const EpisodeKey &key, DownloadBatch &batch) {
   {
     std::lock_guard lock(download_mutex_);
     auto &transfer = transfers_.at(key);
     transfer.running = true;
-    for (const auto &listener : transfer.listeners)
-      download_jobs_.at(listener.first).state = "running";
+    aniparser::media_interrupt = transfer.interrupted.get();
+    for (const auto &[id, index] : transfer.listeners) {
+      auto &job = download_jobs_.at(id);
+      job.state = "running";
+      job.episode_progress[index]["state"] = "running";
+    }
   }
   yani::Result<std::string> result;
   try {
     const auto &episode = std::get<3>(key);
-    result = download_episode(batch, episode);
+    result = download_episode(batch, episode, key);
     for (unsigned retry = 0;
          retry < 3 && !result && result.error().retryableNetwork(); ++retry) {
       {
         std::unique_lock lock(download_mutex_);
-        if (download_retry_cv_.wait_for(lock, std::chrono::seconds(1 << retry),
-                                        [this] { return stopping_downloads_; }))
+        if (download_retry_cv_.wait_for(
+                lock, std::chrono::seconds(1 << retry), [this] {
+                  return stopping_downloads_ || aniparser::interrupted();
+                }))
           break;
       }
       // A shared batch may have cached a failed metadata request.
@@ -355,17 +579,27 @@ void Core::run_download(const EpisodeKey &key, DownloadBatch &batch) {
                             .player = batch.player,
                             .dubber = batch.dubber,
                             .episodes = {episode}};
-      result = download_episode(attempt, episode);
+      result = download_episode(attempt, episode, key);
     }
   } catch (const std::exception &e) {
     result = failure(e.what());
   } catch (...) { result = failure("Unknown episode download failure"); }
 
+  aniparser::media_interrupt = nullptr;
   std::lock_guard lock(download_mutex_);
   for (const auto &[id, index] : transfers_.at(key).listeners) {
     auto &job = download_jobs_.at(id);
-    if (result) job.files[index] = *result;
-    else if (!job.error) job.error = result.error();
+    auto &episode = job.episode_progress[index];
+    if (result) {
+      episode.erase("scratch");
+      job.files[index] = *result;
+      episode["state"] = "completed";
+    } else {
+      episode["state"] = "failed";
+      episode["error"] = result.error().message;
+      episode["status"] = result.error().status;
+      if (!job.error) job.error = result.error();
+    }
     if (--job.remaining == 0) {
       job.state = job.error ? "failed" : "completed";
       finished_downloads_.push_back(id);
@@ -380,8 +614,22 @@ void Core::run_download(const EpisodeKey &key, DownloadBatch &batch) {
 
 yani::Result<Core::DownloadStatus>
 Core::getDownloadStatus(std::int64_t id) const {
-  std::lock_guard lock(download_mutex_);
-  auto it = download_jobs_.find(id);
-  if (it == download_jobs_.end()) return failure("Unknown download job ID");
-  return it->second;
+  DownloadStatus status;
+  std::vector<std::pair<std::size_t, fs::path>> active;
+  {
+    std::lock_guard lock(download_mutex_);
+    auto it = download_jobs_.find(id);
+    if (it == download_jobs_.end()) return failure("Unknown download job ID");
+    status = it->second;
+    for (const auto &[key, transfer] : transfers_) {
+      if (transfer.progress_directory.empty()) continue;
+      for (const auto &[listener, index] : transfer.listeners)
+        if (listener == id)
+          active.emplace_back(index, transfer.progress_directory);
+    }
+  }
+  for (const auto &[index, directory] : active)
+    status.episode_progress[index].update(
+        aniparser::download_progress(directory));
+  return status;
 }

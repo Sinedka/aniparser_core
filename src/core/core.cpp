@@ -70,6 +70,7 @@ Core::~Core() {
     stopping_downloads_ = true;
   }
   download_retry_cv_.notify_all();
+  sequential_downloads_.shutdown(true);
   download_workers_.shutdown(true);
   tasks_.shutdown(true);
 }

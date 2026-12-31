@@ -195,6 +195,7 @@ def main():
                      ANIPARSER_FIXTURE_QUEUE_URL=f"{base}/slots") as client:
             for bad_id in (0, -1, 1.5, "1", 999999):
                 assert not client.request("getDownloadStatus", job_id=bad_id)["ok"]
+                assert not client.request("interruptDownload", job_id=bad_id)["ok"]
             peer = Client(queue_root / "ipc.sock")
             try:
                 first = peer.request("downloadVideos", **selection,
@@ -207,6 +208,9 @@ def main():
             third = client.request("downloadVideos", **selection, episodes=["9", "10"])["job_id"]
             duplicate = client.request("downloadVideos", **selection, episodes=["1"])["job_id"]
             try:
+                detached = client.request("downloadVideos", **selection, episodes=["1"])["job_id"]
+                assert client.request("interruptDownload", job_id=detached)["ok"]
+                assert wait_job(client, detached)["state"] == "failed"
                 assert client.request("getDownloadStatus", job_id=first)["state"] == "running"
                 assert client.request("getDownloadStatus", job_id=third)["state"] == "queued"
                 assert client.request("getDownloadStatus", job_id=duplicate)["state"] == "running"
@@ -217,6 +221,25 @@ def main():
             files = wait_job(client, first)["files"]
             assert files[0] == files[4] == wait_job(client, duplicate)["files"][0]
             assert max_episodes == 8 and sorted(map(int, served)) == list(range(1, 11)), served
+            status = wait_job(client, duplicate)
+            assert status["episode_progress"][0]["state"] == "completed"
+            saved = client.request("listDownloads")["files"]
+            assert len(saved) == 10 and files[0] in {row["path"] for row in saved}
+            assert not client.request("setDownloadWatched", anime_id=1,
+                                      paths=[files[0], str(playlist)], watched=True)["ok"]
+            assert not any(row["watched"] for row in client.request("listDownloads")["files"])
+            assert client.request("setDownloadWatched", anime_id=1,
+                                  paths=[files[0], files[1]], watched=True)["ok"]
+            assert {row["path"] for row in client.request("listDownloads")["files"]
+                    if row["watched"]} == {files[0], files[1]}
+            assert not client.request("removeDownload", anime_id=1, path=str(playlist))["ok"]
+            assert playlist.is_file()
+            assert client.request("removeDownload", anime_id=1, path=files[0])["ok"]
+            assert not Path(files[0]).exists()
+            assert len(client.request("listDownloads")["files"]) == 9
+        with fixture(binary, queue_root) as client:
+            saved = client.request("listDownloads")["files"]
+            assert [row["path"] for row in saved if row["watched"]] == [files[1]]
         hls_retry_root = root / "hls-retry-data"
         hls_retry_root.mkdir()
         with fixture(binary, hls_retry_root,
