@@ -3,3 +3,6 @@ compile_commands.json
 .cache/
 .direnv/
 
+
+*fcm-service-account*.json
+*-firebase-adminsdk-*.json

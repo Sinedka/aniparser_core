@@ -33,6 +33,7 @@ func migrateFriends(app core.App) error {
 }
 
 type friendRequest struct {
+	PushToken  string `json:"push_token"`
 	Seq        int64  `json:"seq"`
 	Action     string `json:"action"`
 	Code       string `json:"code"`
@@ -80,6 +81,14 @@ func friends(e *core.RequestEvent) error {
 			return e.UnauthorizedError("Invalid session", nil)
 		}
 		switch r.Action {
+		case "push_register", "push_unregister":
+			if r.Action == "push_register" && !validPushToken.MatchString(r.PushToken) {
+				return e.BadRequestError("Invalid push token", nil)
+			}
+			if r.Action == "push_unregister" {
+				r.PushToken = ""
+			}
+			return setPush(tx, args, r.PushToken)
 		case "inbox", "read", "read_all":
 			return inbox(tx, uid, r, result)
 		case "list", "list_shared":

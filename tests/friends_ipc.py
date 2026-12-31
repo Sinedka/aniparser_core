@@ -50,6 +50,12 @@ try:
     a,b=start('Alice'),start('Борис')
     time.sleep(3.2)
     c=start('Света')
+    if base.startswith('http://127.0.0.1:'):
+        token=secrets.token_urlsafe(100)
+        a('push_register',400,push_token='invalid')
+        assert token not in str(a('push_register',push_token=token))
+        a('push_unregister')
+        a('push_register',push_token=token)
     shared=a('create_shared')['url']
     shared_code=shared.split('#')[1]
     assert a('list_shared')['url']==shared and a('list_shared')['expires']==0

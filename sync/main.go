@@ -284,6 +284,7 @@ func main() {
 	core.AppMigrations.Register(migrateFriends, nil, "1798600003_friends.go")
 	core.AppMigrations.Register(migrateNotifications, nil, "1798600004_notifications.go")
 	core.AppMigrations.Register(migrateInvites, nil, "1798600005_reusable_invites.go")
+	core.AppMigrations.Register(migratePush, nil, "1798600006_push.go")
 	app := pocketbase.New()
 	app.OnRecordAuthRequest("users").BindFunc(login)
 	app.OnRecordAuthWithOAuth2Request("users").BindFunc(func(e *core.RecordAuthWithOAuth2RequestEvent) error {
@@ -295,6 +296,9 @@ func main() {
 		return e.Next()
 	})
 	app.OnServe().BindFunc(func(e *core.ServeEvent) error {
+		if err := startPush(e.App); err != nil {
+			return err
+		}
 		if err := configure(e.App); err != nil {
 			return err
 		}
