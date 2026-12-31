@@ -176,6 +176,7 @@ void process(Server &server,
       client->send(reply);
     } else if (method == "register" || method == "login" ||
                method == "deleteAccount" || method == "logout" ||
+               method == "friends" ||
                method == "getAccount" ||
                method == "syncNow" || method == "revokeDevice" ||
                method == "requestPasswordReset" ||

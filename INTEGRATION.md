@@ -670,3 +670,18 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
 [Контракт IPC v4, схема БД и эксплуатация](docs/SYNC.md). Методы register,
 login, getAccount, syncNow, subscribeSync, unsubscribeSync, revokeDevice и logout
 доступны через общий протокол. Для сборки нужны SQLite3 и на Linux libsecret-1.
+
+### Друзья
+
+Метод IPC `friends` передаёт поле `action` и аргументы в авторизованный POST `/api/ani/friends`. Core добавляет доступ текущего устройства. Результат находится в `account`. Состояние синхронизации дополнено числом входящих заявок `friend_requests`.
+
+| action | Аргументы и результат |
+| --- | --- |
+| list | Возвращает `people[]` с полями `relation, username, display_name, state` (incoming, outgoing, friend), `suggestions[]` с полями `suggestion, relation, anime_id, title, mine, thanked`, срок ссылки `expires` в Unix-секундах (0 при отсутствии) и `link_version` для сравнения с локальной ссылкой. |
+| create, revoke | Создание заменяет прошлую ссылку и возвращает `url` и `link_version`. Отзыв аннулирует действующую ссылку. |
+| preview, request | `code` из фрагмента ссылки. Просмотр возвращает username, display_name и avatar. Только request расходует ссылку и создаёт заявку. |
+| accept, decline, cancel, remove | `relation`. Автор ссылки принимает или отклоняет заявку, заявитель отменяет её. Удалить дружбу может любой участник. |
+| recommend | `relation, anime_id, title` для подтверждённого друга. Название до 240 символов. |
+| thank, dismiss | `suggestion`. Поблагодарить может получатель, удалить у обоих может любой участник. |
+
+Остальные успешные операции возвращают пустой объект. После изменения обновите список. Не журналируйте code или url. При потере ответа запросите list. Коды ошибок включают 404 для недоступной записи, 409 для повтора, 410 для недействительной ссылки, 412 при отсутствии профиля и 422 при превышении лимита.

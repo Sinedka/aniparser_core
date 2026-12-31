@@ -24,7 +24,7 @@
         client_max_body_size 8k;
         proxy_pass http://127.0.0.1:18091/api/ani/delete-account;
     }
-    location ~ ^/api/ani/(v1|mail|providers|profile)$ {
+    location ~ ^/api/ani/(v1|mail|providers|profile|friends)$ {
         if ($request_method != POST) { return 405; }
         limit_req zone=ani_api burst=64 nodelay;
         proxy_pass http://127.0.0.1:18091$uri;

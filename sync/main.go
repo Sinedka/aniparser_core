@@ -224,6 +224,7 @@ func exchange(e *core.RequestEvent) error {
 	changes := []Row{}
 	devices := []Device{}
 	var profile *Profile
+	var requests int
 	denied := errors.New("expired session")
 	err := e.App.RunInTransaction(func(tx core.App) error {
 		p := dbx.Params{"u": u, "s": digest(e.Request.Header.Get("X-Session")), "t": time.Now().Unix(), "c": b.Cursor, "id": b.Revoke}
@@ -249,6 +250,9 @@ func exchange(e *core.RequestEvent) error {
 		if err = tx.DB().NewQuery("SELECT k,rev,data FROM entries WHERE owner={:u} AND rev>{:c} ORDER BY rev LIMIT 128").Bind(p).All(&changes); err != nil {
 			return err
 		}
+		if err = tx.DB().NewQuery("SELECT count(*) FROM friendships WHERE inviter={:u} AND accepted=0").Bind(p).Row(&requests); err != nil {
+			return err
+		}
 		var rev int64
 		if err = tx.DB().NewQuery("SELECT coalesce(max(revision),0) FROM user_profiles WHERE owner={:u}").Bind(p).Row(&rev); err != nil {
 			return err
@@ -268,12 +272,13 @@ func exchange(e *core.RequestEvent) error {
 	if err != nil {
 		return err
 	}
-	return e.JSON(200, map[string]any{"profile": profile, "ack": ack, "changes": changes, "devices": devices, "verified": e.Auth.Verified(), "smtp": e.App.Settings().SMTP.Enabled})
+	return e.JSON(200, map[string]any{"friend_requests": requests, "profile": profile, "ack": ack, "changes": changes, "devices": devices, "verified": e.Auth.Verified(), "smtp": e.App.Settings().SMTP.Enabled})
 }
 func main() {
 	core.AppMigrations.Register(migrate, nil, "1798600000_sync_v1.go")
 	core.AppMigrations.Register(migrateProfiles, nil, "1798600001_profiles.go")
 	core.AppMigrations.Register(migratePanel, nil, "1798600002_panel.go")
+	core.AppMigrations.Register(migrateFriends, nil, "1798600003_friends.go")
 	app := pocketbase.New()
 	app.OnRecordAuthRequest("users").BindFunc(login)
 	app.OnRecordAuthWithOAuth2Request("users").BindFunc(func(e *core.RecordAuthWithOAuth2RequestEvent) error {
@@ -293,6 +298,7 @@ func main() {
 		}
 		e.Router.POST("/api/ani/providers", providers)
 		e.Router.POST("/api/ani/delete-account", deleteAccount).Bind(apis.RequireAuth("users"))
+		e.Router.POST("/api/ani/friends", friends).Bind(apis.RequireAuth("users"))
 		e.Router.POST("/api/ani/profile", updateProfile).Bind(apis.RequireAuth("users"))
 		e.Router.POST("/api/ani/mail", func(r *core.RequestEvent) error {
 			return r.JSON(200, map[string]bool{"enabled": r.App.Settings().SMTP.Enabled})

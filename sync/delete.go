@@ -13,6 +13,15 @@ import (
 // Always delete through PocketBase so relations and external authentication
 // records are handled by its record hooks. The caller owns the transaction.
 func eraseAccount(tx core.App, user *core.Record) error {
+	for _, sql := range []string{
+		"DELETE FROM suggestions WHERE relation IN (SELECT id FROM friendships WHERE inviter={:u} OR applicant={:u})",
+		"DELETE FROM friendships WHERE inviter={:u} OR applicant={:u}",
+		"DELETE FROM friend_links WHERE owner={:u}",
+	} {
+		if _, err := tx.DB().NewQuery(sql).Bind(dbx.Params{"u": user.Id}).Execute(); err != nil {
+			return err
+		}
+	}
 	for _, table := range []string{"devices", "entries", "receipts", "user_profiles", "blocked_accounts"} {
 		if _, err := tx.DB().NewQuery("DELETE FROM " + table + " WHERE owner={:u}").Bind(dbx.Params{"u": user.Id}).Execute(); err != nil {
 			return err

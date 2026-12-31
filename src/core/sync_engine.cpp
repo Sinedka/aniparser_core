@@ -107,6 +107,7 @@ void SyncEngine::exchange(std::string revoke) {
         ++remoteRevision;
       }
     }
+    state["friend_requests"] = response.value("friend_requests", 0);
     for (auto field : {"devices", "verified", "smtp"})
       state[field] = response.at(field);
     if (response.at("changes").size() < 128 && !db.hasPending()) {
@@ -126,6 +127,21 @@ J SyncEngine::command(const J &input) {
   }
   std::unique_lock lock(operation);
   try {
+    if (method == "friends") {
+      auto result = account.friends(input);
+      if (result.contains("people")) {
+        int count = 0;
+        for (const auto &person : result.at("people"))
+          if (person.at("state") == "incoming") ++count;
+        if (state.value("friend_requests", 0) != count) {
+          state["friend_requests"] = count;
+          publish(state.value("status", "pending"));
+        }
+      }
+      lock.unlock();
+      core.drain_notifications();
+      return result;
+    }
     if (method == "getAuthProviders") return account.providers();
     if (method == "beginOAuth")
       return account.beginOAuth(input.at("provider").get<std::string>(),
@@ -199,6 +215,7 @@ J SyncEngine::command(const J &input) {
       }
     }
   } catch (...) {
+    if (!lock.owns_lock()) throw;
     lock.unlock();
     core.drain_notifications();
     throw;

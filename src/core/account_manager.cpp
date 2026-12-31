@@ -155,6 +155,13 @@ void AccountManager::storeLogin(const J &auth) {
   }
   session = std::move(next);
 }
+J AccountManager::friends(const J &input) {
+  if (session.is_null()) throw AccountError(401, "Sign in first");
+  J body = J::object();
+  for (auto k : {"action", "relation", "suggestion", "code", "anime_id", "title"})
+    if (input.contains(k)) body[k] = input.at(k);
+  return post("/api/ani/friends", body, true);
+}
 J AccountManager::providers() {
   auto result = post("/api/ani/providers", J::object());
   return {{"providers", result.at("providers")}, {"smtp", result.at("smtp")}};
