@@ -85,7 +85,7 @@ func login(e *core.RecordAuthRequestEvent) error {
 	}
 	secret := rand.Text()
 	now := time.Now().Unix()
-	res, err := e.App.DB().NewQuery("INSERT INTO devices SELECT {:id},{:u},{:s},{:n},{:t},{:x} WHERE NOT EXISTS (SELECT 1 FROM blocked_accounts WHERE owner={:u})").Bind(dbx.Params{"id": rand.Text(), "u": e.Record.Id, "s": digest(secret), "n": name, "t": now, "x": now + 90*86400}).Execute()
+	res, err := e.App.DB().NewQuery("INSERT INTO devices SELECT {:id},{:u},{:s},{:n},{:t},{:x} WHERE EXISTS (SELECT 1 FROM users WHERE id={:u}) AND NOT EXISTS (SELECT 1 FROM blocked_accounts WHERE owner={:u})").Bind(dbx.Params{"id": rand.Text(), "u": e.Record.Id, "s": digest(secret), "n": name, "t": now, "x": now + 90*86400}).Execute()
 	if err != nil {
 		return err
 	}
@@ -292,6 +292,7 @@ func main() {
 			return err
 		}
 		e.Router.POST("/api/ani/providers", providers)
+		e.Router.POST("/api/ani/delete-account", deleteAccount).Bind(apis.RequireAuth("users"))
 		e.Router.POST("/api/ani/profile", updateProfile).Bind(apis.RequireAuth("users"))
 		e.Router.POST("/api/ani/mail", func(r *core.RequestEvent) error {
 			return r.JSON(200, map[string]bool{"enabled": r.App.Settings().SMTP.Enabled})

@@ -31,6 +31,7 @@ class UserStorage {
   void save(const aniparser::PersistentState &);
   void saveSettings(const J &);
   void select(std::string profile, bool merge);
+  void eraseInactive(const std::string &profile);
   J batch();
   J profile();
   void cacheProfile(const J &profile);

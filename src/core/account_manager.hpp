@@ -25,9 +25,10 @@ class AccountManager {
   std::string email() const;
   void login(const J &input, bool signup);
   J providers();
-  J beginOAuth(const std::string &provider);
+  J beginOAuth(const std::string &provider, bool deleting = false);
   void finishOAuth(const J &);
   J updateProfile(const J &);
+  bool deleteAccount(const J &input);
   void logout();
   void mail(std::string email, bool verify);
   J exchange(const J &batch);

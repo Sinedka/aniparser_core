@@ -175,7 +175,8 @@ void process(Server &server,
       if (token) server.unsubscribeSync(token);
       client->send(reply);
     } else if (method == "register" || method == "login" ||
-               method == "logout" || method == "getAccount" ||
+               method == "deleteAccount" || method == "logout" ||
+               method == "getAccount" ||
                method == "syncNow" || method == "revokeDevice" ||
                method == "requestPasswordReset" ||
                method == "requestVerification" ||

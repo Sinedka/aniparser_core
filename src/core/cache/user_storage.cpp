@@ -242,6 +242,17 @@ void UserStorage::select(std::string profile, bool merge) {
   });
   user.swap(profile);
 }
+void UserStorage::eraseInactive(const std::string &profile) {
+  std::lock_guard l(mutex);
+  if (profile == "guest" || profile == user)
+    throw std::runtime_error("Cannot erase active or guest profile");
+  transaction([&] {
+    query("DELETE FROM outbox WHERE u=?", {profile});
+    query("DELETE FROM records WHERE u=?", {profile});
+    query("DELETE FROM profile_cache WHERE u=?", {profile});
+    query("DELETE FROM profiles WHERE u=?", {profile});
+  });
+}
 bool UserStorage::hasPending() {
   std::lock_guard l(mutex);
   return !query("SELECT 1 FROM outbox WHERE u=? LIMIT 1", {user}).empty();

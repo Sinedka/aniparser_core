@@ -190,7 +190,36 @@ try:
     a('revokeDevice', device=device['id'])
     sync(b, 'expired')
     b('logout')
-    a('logout')
+    time.sleep(3.2)
+    b('login', **creds)
+    delete = lambda **fields: instances['a'][1].request('deleteAccount', **fields)
+    # The public proxy shares its login budget with deletion (12/min).
+    if args.url.startswith('https:'):
+        time.sleep(20)
+    assert not delete(**creds)['ok']
+    assert not delete(**other, confirm=True)['ok']
+    assert not delete(email=email, password='wrong-password', confirm=True)['ok']
+    offline = True
+    assert not delete(**creds, confirm=True)['ok']
+    assert a('getAccount')['account']['signed_in']
+    offline = False
+    assert progress(a)['time'] == 90
+    gone = a('deleteAccount', **creds, confirm=True)['account']
+    assert not gone['signed_in'] and not gone.get('cleanup_failed')
+    sync(b, 'expired')
+    b('logout')
+    with sqlite3.connect(root/'a'/'profiles.sqlite3') as db:
+        for table in ('profiles', 'profile_cache', 'records', 'outbox'):
+            assert not db.execute(f"SELECT 1 FROM {table} WHERE u NOT IN ('guest','device')").fetchone()
+    assert progress(a)['time'] == 50
+    assert not instances['a'][1].request('login', **creds)['ok']
+    time.sleep(4)
+    b('login', **other)
+    assert progress(b)['time'] == 999
+    if args.url.startswith('https:'):
+        time.sleep(15)
+    b('deleteAccount', **other, confirm=True)
+    print('PASS permanent deletion, offline and bad proof rejection, guest and other account preserved')
     assert secret not in (root/'core.log').read_text()
     for name in ('a', 'b'):
         with sqlite3.connect(root/name/'profiles.sqlite3') as db:

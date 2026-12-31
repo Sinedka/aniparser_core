@@ -27,7 +27,7 @@ with tempfile.TemporaryDirectory(dir='out') as d:
     (root/'panel.key').write_text(key)
     (root/'providers.json').write_text('{}')
     with open('out/panel-test-server.log','w') as log:
-        proc=subprocess.Popen(['out/panel-server','serve','--dir='+str(root/'db'),'--http=127.0.0.1:18097'],env={**os.environ,'CREDENTIALS_DIRECTORY':str(root)},stdout=log,stderr=log)
+        proc=subprocess.Popen([os.environ.get('ANI_SERVER','out/panel-server'),'serve','--dir='+str(root/'db'),'--http=127.0.0.1:18097'],env={**os.environ,'CREDENTIALS_DIRECTORY':str(root)},stdout=log,stderr=log)
         try:
             for i in range(60):
                 assert proc.poll() is None
@@ -66,6 +66,12 @@ with tempfile.TemporaryDirectory(dir='out') as d:
             panel('revoke',target=uid)
             post('/api/ani/v1',{},auth,401)
             assert len(panel('list')['events'])==5
+            panel('delete',403,target=uid,email=email,password='wrong')
+            panel('delete',412,target=uid,email='other@example.com',password=key)
+            assert len(panel('list')['users'])==1
+            panel('delete',target=uid,email=email,password=key)
+            assert not panel('list')['users']
+            print('PASS owner deletion, wrong email and wrong key rejection')
             old=headers.copy()
             panel('logout')
             post('/internal/owner',{'action':'list'},old,401)

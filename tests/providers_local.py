@@ -88,7 +88,7 @@ with ThreadingTCPServer(('127.0.0.1', 0), Mail) as mail, ThreadingHTTPServer(('1
     base = 'http://127.0.0.1:18094/api/'
     users = 'collections/users/'
     with (root/'server.log').open('w') as log:
-        proc = subprocess.Popen(['out/server', 'serve', '--dir='+str(root/'db'), '--http=127.0.0.1:18094'],
+        proc = subprocess.Popen([os.environ.get('ANI_SERVER','out/server'), 'serve', '--dir='+str(root/'db'), '--http=127.0.0.1:18094'],
                                 stdout=log, stderr=log, env={**os.environ, 'CREDENTIALS_DIRECTORY': str(root)})
         try:
             for i in range(50):
@@ -124,7 +124,7 @@ with ThreadingTCPServer(('127.0.0.1', 0), Mail) as mail, ThreadingHTTPServer(('1
             if os.environ.get('ANI_TEST_CORE'):
                 from ipc_regression import launch, stop
                 time.sleep(3.1)
-                core, client = launch(Path('out/Debug/src/server/aniparser_server').resolve(),
+                core, client = launch((Path(os.environ.get('ANI_BUILD','out/Debug'))/'src/server/aniparser_server').resolve(),
                                       root/'ipc.sock', root/'client', log, False,
                                       {'ANIPARSER_SYNC_TEST_URL': base[:-5]})
                 try:
@@ -134,6 +134,14 @@ with ThreadingTCPServer(('127.0.0.1', 0), Mail) as mail, ThreadingHTTPServer(('1
                     assert not client.request('finishOAuth', code='fixture', state='wrong')['ok']
                     done = client.request('finishOAuth', code='fixture', state=state)
                     assert done['ok'] and done['account']['status'] == 'synced'
+                    start=client.request('beginOAuth',provider='google',for_deletion=True)['account']
+                    ds=urllib.parse.parse_qs(urllib.parse.urlsplit(start['url']).query)['state'][0]
+                    params=dict(email='google@example.com',confirm=True,code='fixture')
+                    assert not client.request('deleteAccount',state='wrong',**params)['ok']
+                    done=client.request('deleteAccount',state=ds,**params)
+                    assert done['ok'] and not done['account']['signed_in'],done.get('status')
+                    assert not client.request('deleteAccount',state=ds,**params)['ok']
+                    print('PASS linked OAuth deletion and incorrect state rejection')
                     assert client.request('logout')['ok']
                     assert not client.request('finishOAuth', code='fixture', state=state)['ok']
                     print('PASS Core OAuth, invalid state and replay rejection')

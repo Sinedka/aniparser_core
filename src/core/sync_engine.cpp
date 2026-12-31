@@ -128,7 +128,8 @@ J SyncEngine::command(const J &input) {
   try {
     if (method == "getAuthProviders") return account.providers();
     if (method == "beginOAuth")
-      return account.beginOAuth(input.at("provider").get<std::string>());
+      return account.beginOAuth(input.at("provider").get<std::string>(),
+                                input.value("for_deletion", false));
     if (method == "updateProfile") {
       auto profile = account.updateProfile(input.at("profile"));
       db.cacheProfile(profile);
@@ -142,6 +143,17 @@ J SyncEngine::command(const J &input) {
       if (address.empty() || address.size() > 254)
         throw AccountError(400, "Invalid email");
       account.mail(address, verify);
+    } else if (method == "deleteAccount") {
+      const auto previous = account.profile();
+      bool cleaned = account.deleteAccount(input);
+      switchProfile(false);
+      try {
+        db.eraseInactive(previous);
+      } catch (...) {
+        cleaned = false;
+      }
+      if (!cleaned) state["cleanup_failed"] = true;
+      publish("local");
     } else if (method == "logout") {
       if (account.profile() != "guest") {
         account.logout();

@@ -49,6 +49,7 @@ func mountPanel(e *core.ServeEvent) error {
 }
 
 type adminRequest struct {
+	Email        string `json:"email"`
 	Action       string `json:"action"`
 	Password     string `json:"password"`
 	Target       string `json:"target"`
@@ -126,6 +127,10 @@ func (p *adminPanel) handle(e *core.RequestEvent) error {
 			return err
 		}
 		return e.JSON(200, flat(rows))
+	case "delete":
+		if subtle.ConstantTimeCompare([]byte(p.key), []byte(in.Password)) != 1 {
+			return e.ForbiddenError("Confirmation required", nil)
+		}
 	case "block", "unblock", "revoke", "device", "edit":
 	default:
 		return e.BadRequestError("Unknown action", nil)
@@ -136,10 +141,16 @@ func (p *adminPanel) handle(e *core.RequestEvent) error {
 		if err := run("INSERT INTO panel_events(target,action,at) VALUES({:u},{:a},unixepoch())"); err != nil {
 			return err
 		}
-		if _, err := tx.FindRecordById("users", in.Target); err != nil {
+		user, err := tx.FindRecordById("users", in.Target)
+		if err != nil {
 			return e.NotFoundError("Account not found", nil)
 		}
 		switch in.Action {
+		case "delete":
+			if !strings.EqualFold(in.Email, user.Email()) || in.Email == "" {
+				return e.Error(412, "Account changed", nil)
+			}
+			return eraseAccount(tx, user)
 		case "block":
 			if err := run("INSERT OR IGNORE INTO blocked_accounts VALUES({:u})"); err != nil {
 				return err

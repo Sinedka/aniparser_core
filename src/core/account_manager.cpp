@@ -159,11 +159,13 @@ J AccountManager::providers() {
   auto result = post("/api/ani/providers", J::object());
   return {{"providers", result.at("providers")}, {"smtp", result.at("smtp")}};
 }
-J AccountManager::beginOAuth(const std::string &provider) {
-  if (!session.is_null()) throw AccountError(409, "Sign out first");
+J AccountManager::beginOAuth(const std::string &provider, bool deleting) {
+  if (deleting == session.is_null())
+    throw AccountError(409, "Unexpected account state");
   if (provider != "google" && provider != "github")
     throw AccountError(400, "Invalid provider");
   pending = post("/api/ani/providers", {{"provider", provider}});
+  if (deleting) pending["deleteFor"] = profile();
   auto url = pending.at("url").get<std::string>();
   if (!url.starts_with(provider == "google" ? "https://accounts.google.com/"
                                             : "https://github.com/"))
@@ -172,7 +174,7 @@ J AccountManager::beginOAuth(const std::string &provider) {
   return {{"url", url}};
 }
 void AccountManager::finishOAuth(const J &input) {
-  if (!session.is_null() || pending.is_null() ||
+  if (!session.is_null() || pending.is_null() || pending.contains("deleteFor") ||
       std::chrono::steady_clock::now() > deadline ||
       input.at("state") != pending.at("state"))
     throw AccountError(400, "Invalid authorization state");
@@ -194,7 +196,44 @@ J AccountManager::updateProfile(const J &input) {
                {"revision", input.at("revision")}},
               true);
 }
+bool AccountManager::deleteAccount(const J &input) {
+  if (session.is_null()) throw AccountError(401, "Sign in first");
+  if (input.value("email", "") != email() || !input.value("confirm", false))
+    throw AccountError(400, "Confirmation required");
+  J body = {{"email", email()}};
+  if (input.contains("code")) {
+    if (pending.is_null() || pending.value("deleteFor", "") != profile() ||
+        std::chrono::steady_clock::now() > deadline ||
+        input.at("state") != pending.at("state"))
+      throw AccountError(400, "Invalid deletion state");
+    auto code = input.at("code").get<std::string>();
+    if (code.empty() || code.size() > 4096)
+      throw AccountError(400, "Invalid authorization code");
+    body["code"] = code;
+    body["provider"] = pending.at("provider");
+    body["codeVerifier"] = pending.at("codeVerifier");
+    pending = nullptr;
+  } else {
+    auto password = input.value("password", "");
+    if (password.size() < 8 || password.size() > 72)
+      throw AccountError(400, "Invalid password");
+    body["password"] = password;
+  }
+  auto reply = post("/api/ani/delete-account", body, true);
+  if (!reply.value("deleted", false)) throw AccountError(502, "Deletion not confirmed");
+  pending = nullptr;
+  session = nullptr;
+  std::string empty;
+  try {
+    vault(key, &empty);
+    return true;
+  } catch (...) {
+    // Server deletion is irreversible. Still return the UI to the guest.
+    return false;
+  }
+}
 void AccountManager::logout() {
+  pending = nullptr;
   std::string empty;
   vault(key, &empty);
   try {
