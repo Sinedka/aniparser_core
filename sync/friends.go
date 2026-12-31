@@ -32,6 +32,7 @@ func migrateFriends(app core.App) error {
 }
 
 type friendRequest struct {
+	Seq        int64  `json:"seq"`
 	Action     string `json:"action"`
 	Code       string `json:"code"`
 	Relation   string `json:"relation"`
@@ -61,7 +62,7 @@ func friends(e *core.RequestEvent) error {
 	}
 	uid := e.Auth.Id
 	result := map[string]any{}
-	err := e.App.RunInTransaction(func(tx core.App) error {
+	action := func(tx core.App) error {
 		args := dbx.Params{"u": uid, "s": digest(e.Request.Header.Get("X-Session")), "r": r.Relation, "i": r.Suggestion}
 		query := func(sql string) *dbx.Query { return tx.DB().NewQuery(sql).Bind(args) }
 		once := func(sql string) error {
@@ -78,6 +79,8 @@ func friends(e *core.RequestEvent) error {
 			return e.UnauthorizedError("Invalid session", nil)
 		}
 		switch r.Action {
+		case "inbox", "read", "read_all":
+			return inbox(tx, uid, r, result)
 		case "list":
 			people := []connection{}
 			if err := query(`SELECT f.id,p.display_name,p.username,
@@ -211,6 +214,17 @@ func friends(e *core.RequestEvent) error {
 		default:
 			return e.BadRequestError("Invalid action", nil)
 		}
+	}
+	err := e.App.RunInTransaction(func(tx core.App) error {
+		if err := action(tx); err != nil {
+			return err
+		}
+		var unread int
+		if err := unreadCount(tx, uid, &unread); err != nil {
+			return err
+		}
+		result["unread_notifications"] = unread
+		return nil
 	})
 	if err != nil {
 		return err

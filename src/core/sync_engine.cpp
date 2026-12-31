@@ -107,6 +107,7 @@ void SyncEngine::exchange(std::string revoke) {
         ++remoteRevision;
       }
     }
+    state["unread_notifications"] = response.value("unread_notifications", 0);
     state["friend_requests"] = response.value("friend_requests", 0);
     for (auto field : {"devices", "verified", "smtp"})
       state[field] = response.at(field);
@@ -129,15 +130,19 @@ J SyncEngine::command(const J &input) {
   try {
     if (method == "friends") {
       auto result = account.friends(input);
+      auto unread = result.value("unread_notifications", 0);
+      bool changed = state.value("unread_notifications", 0) != unread;
+      state["unread_notifications"] = unread;
       if (result.contains("people")) {
         int count = 0;
         for (const auto &person : result.at("people"))
           if (person.at("state") == "incoming") ++count;
         if (state.value("friend_requests", 0) != count) {
           state["friend_requests"] = count;
-          publish(state.value("status", "pending"));
+          changed = true;
         }
       }
+      if (changed) publish(state.value("status", "pending"));
       lock.unlock();
       core.drain_notifications();
       return result;
