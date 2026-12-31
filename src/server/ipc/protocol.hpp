@@ -195,6 +195,20 @@ void process(Server &server,
       } catch (...) {
         client->send(error(id, "Cannot process account request"));
       }
+    } else if (method == "checkEpisodeAlert") {
+      const auto anime = integer(request.at("anime_id"), 1);
+      std::weak_ptr<Client> weak = client;
+      server.checkEpisodeAlert(anime, [weak, id](Json result) {
+        if (auto target = weak.lock()) {
+          result["id"] = id;
+          target->send(result);
+        }
+      });
+    } else if (method == "listEpisodeAlerts" || method == "setEpisodeAlert" ||
+               method == "importEpisodeAlerts" || method == "ackEpisodeAlert") {
+      auto reply = ok(id);
+      reply.update(server.episodeAlerts(request));
+      client->send(reply);
     } else if (method == "getAppSettings") {
       client->send(settings_reply(id, server.getAppSettings()));
     } else if (method == "updateAppSettings") {

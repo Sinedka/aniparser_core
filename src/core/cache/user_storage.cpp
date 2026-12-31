@@ -76,6 +76,10 @@ UserStorage::UserStorage(const std::filesystem::path &path) {
     transaction([&] {
       auto version = query("PRAGMA user_version")[0][0].get<int>();
       if (version > 2) throw std::runtime_error("unsupported schema");
+      query("CREATE TABLE IF NOT EXISTS episode_state(u TEXT,k TEXT,v TEXT,"
+            "PRIMARY KEY(u,k))");
+      query("CREATE TABLE IF NOT EXISTS episode_cursor(u TEXT PRIMARY KEY,rev "
+            "INTEGER)");
       if (!version) {
         query("CREATE TABLE profiles(u TEXT PRIMARY KEY,cursor INTEGER DEFAULT "
               "0,last INTEGER DEFAULT 0,history INTEGER DEFAULT 0,settings "
@@ -110,7 +114,7 @@ State UserStorage::load() {
   std::lock_guard l(mutex);
   State s;
   auto rows = query("SELECT k,v FROM records WHERE u=? AND v!='null' AND k NOT "
-                    "LIKE 'a:%' ORDER BY seq DESC",
+                    "LIKE 'a:%' AND k NOT LIKE 'e:%' ORDER BY seq DESC",
                     {user});
   for (auto &r : rows) {
     auto k = r[0].get<std::string>();
@@ -161,9 +165,10 @@ void UserStorage::write(const State &s) {
   std::map<std::string, J> old;
   std::map<std::string, std::string> front;
   std::map<std::string, int> counts;
-  for (auto &row : query("SELECT k,v FROM records WHERE u=? AND v!='null' AND "
-                         "k NOT LIKE 'a:%' ORDER BY seq DESC",
-                         {user})) {
+  for (auto &row :
+       query("SELECT k,v FROM records WHERE u=? AND v!='null' AND "
+             "k NOT LIKE 'a:%' AND k NOT LIKE 'e:%' ORDER BY seq DESC",
+             {user})) {
     auto k = row[0].get<std::string>();
     auto v = J::parse(row[1].get<std::string>());
     auto group = k[0] == 's' ? "s" + v.dump() : k.substr(0, 1);
@@ -232,6 +237,11 @@ void UserStorage::select(std::string profile, bool merge) {
       query("INSERT OR IGNORE INTO records(u,k,v) SELECT ?,k,v FROM records "
             "WHERE u='guest' AND v!='null' ORDER BY seq",
             {profile});
+      query("INSERT OR IGNORE INTO episode_state SELECT ?,s.k,s.v FROM "
+            "episode_state s JOIN records g ON g.u=s.u AND g.k=s.k "
+            "JOIN records a ON a.u=? AND a.k=g.k AND a.v=g.v "
+            "WHERE s.u='guest'",
+            {profile, profile});
       query("INSERT OR IGNORE INTO outbox(u,k,v,base,id) SELECT "
             "u,k,v,0,lower(hex(randomblob(16))) FROM records WHERE u=? AND "
             "rev=0 ORDER BY seq",
@@ -249,13 +259,18 @@ void UserStorage::eraseInactive(const std::string &profile) {
   transaction([&] {
     query("DELETE FROM outbox WHERE u=?", {profile});
     query("DELETE FROM records WHERE u=?", {profile});
+    query("DELETE FROM episode_state WHERE u=?", {profile});
+    query("DELETE FROM episode_cursor WHERE u=?", {profile});
     query("DELETE FROM profile_cache WHERE u=?", {profile});
     query("DELETE FROM profiles WHERE u=?", {profile});
   });
 }
-bool UserStorage::hasPending() {
+bool UserStorage::hasPending(bool alerts) {
   std::lock_guard l(mutex);
-  return !query("SELECT 1 FROM outbox WHERE u=? LIMIT 1", {user}).empty();
+  return !query("SELECT 1 FROM outbox WHERE u=? AND (? OR k NOT LIKE 'e:%') "
+                "LIMIT 1",
+                {user, int(alerts)})
+              .empty();
 }
 void UserStorage::saveProgress(const aniparser::AnimeSaveData &p) {
   std::lock_guard l(mutex);
@@ -283,22 +298,28 @@ void UserStorage::cacheProfile(const J &profile) {
   query("INSERT OR REPLACE INTO profile_cache(u,document) VALUES(?,?)",
         {user, profile.dump()});
 }
-J UserStorage::batch() {
+J UserStorage::batch(bool alerts) {
   std::lock_guard l(mutex);
   J body = {
       {"ops", J::array()},
       {"cursor", query("SELECT cursor FROM profiles WHERE u=?", {user})[0][0]}};
+  body["alert_cursor"] =
+      query("SELECT coalesce(max(rev),0) FROM episode_cursor WHERE u=?",
+            {user})[0][0];
   transaction([&] {
-    if (query("SELECT 1 FROM outbox WHERE u=? AND flight=1 LIMIT 1", {user})
+    if (query("SELECT 1 FROM outbox WHERE u=? AND flight=1 AND (? OR k NOT "
+              "LIKE 'e:%') LIMIT 1",
+              {user, int(alerts)})
             .empty())
-      query(
-          "UPDATE outbox SET flight=1 WHERE seq IN (SELECT seq FROM outbox o "
-          "WHERE u=? AND flight=0 AND NOT EXISTS(SELECT 1 FROM outbox f WHERE "
-          "f.u=o.u AND f.k=o.k AND f.flight=1) ORDER BY seq LIMIT 64)",
-          {user});
-    for (auto &r : query("SELECT id,k,v,base FROM outbox WHERE u=? AND "
-                         "flight=1 ORDER BY seq LIMIT 64",
-                         {user}))
+      query("UPDATE outbox SET flight=1 WHERE seq IN (SELECT seq FROM outbox o "
+            "WHERE u=? AND (? OR k NOT LIKE 'e:%') AND flight=0 AND NOT "
+            "EXISTS(SELECT 1 FROM outbox f WHERE "
+            "f.u=o.u AND f.k=o.k AND f.flight=1) ORDER BY seq LIMIT 64)",
+            {user, int(alerts)});
+    for (auto &r :
+         query("SELECT id,k,v,base FROM outbox WHERE u=? AND "
+               "flight=1 AND (? OR k NOT LIKE 'e:%') ORDER BY seq LIMIT 64",
+               {user, int(alerts)}))
       body["ops"].push_back({{"id", r[0]},
                              {"key", r[1]},
                              {"value", J::parse(r[2].get<std::string>())},
@@ -336,6 +357,8 @@ bool UserStorage::accept(const J &sent, const J &reply) {
       }
       query("INSERT OR REPLACE INTO records(u,k,v,rev) VALUES(?,?,?,?)",
             {user, k, v, rev});
+      if (k.get_ref<const std::string &>().starts_with("e:"))
+        query("DELETE FROM episode_state WHERE u=? AND k=?", {user, k});
       changed = true;
     };
     for (size_t i = 0; i < ops.size(); ++i) {
@@ -349,6 +372,15 @@ bool UserStorage::accept(const J &sent, const J &reply) {
       apply(r, false);
       cursor = r.at("rev");
     }
+    if (reply.contains("alert_changes")) {
+      auto alert_cursor = sent.at("alert_cursor");
+      for (auto &row : reply.at("alert_changes")) {
+        apply(row, false);
+        alert_cursor = row.at("rev");
+      }
+      query("INSERT OR REPLACE INTO episode_cursor VALUES(?,?)",
+            {user, alert_cursor});
+    }
     query("UPDATE profiles SET cursor=?,last=unixepoch() WHERE u=?",
           {cursor, user});
   });
@@ -360,4 +392,55 @@ long long UserStorage::lastSync() {
       .at(0)
       .at(0)
       .get<long long>();
+}
+
+J UserStorage::episodeAlerts(std::int64_t id) {
+  std::lock_guard lock(mutex);
+  J result = J::object();
+  for (auto &r :
+       query("SELECT r.k,r.seq,r.v,s.v FROM records r LEFT JOIN "
+             "episode_state s ON s.u=r.u AND s.k=r.k WHERE "
+             "r.u=? AND r.k LIKE 'e:%' AND r.v!='null' AND (?=0 OR r.k=?)",
+             {user, id, "e:" + std::to_string(id)})) {
+    auto key = r.at(0).get<std::string>().substr(2);
+    auto rule = J::parse(r.at(2).get<std::string>());
+    rule["id"] = std::stoll(key);
+    rule["seq"] = r.at(1);
+    rule["state"] =
+        r.at(3).is_null() ? J::object() : J::parse(r.at(3).get<std::string>());
+    result[key] = std::move(rule);
+  }
+  return result;
+}
+
+void UserStorage::saveEpisodeAlert(std::int64_t id,
+                                   J rule,
+                                   const J &state,
+                                   bool importing) {
+  std::lock_guard lock(mutex);
+  auto key = "e:" + std::to_string(id);
+  transaction([&] {
+    if (importing &&
+        !query("SELECT 1 FROM records WHERE u=? AND k=?", {user, key}).empty())
+      return;
+    if (!rule.is_null())
+      rule["generation"] = query("SELECT lower(hex(randomblob(16)))")[0][0];
+    put(key, rule);
+    if (rule.is_null())
+      query("DELETE FROM episode_state WHERE u=? AND k=?", {user, key});
+    else
+      query("INSERT OR REPLACE INTO episode_state VALUES(?,?,?)",
+            {user, key, state.dump()});
+  });
+}
+
+bool UserStorage::updateEpisodeState(std::int64_t id,
+                                     std::int64_t seq,
+                                     const J &state) {
+  std::lock_guard lock(mutex);
+  auto key = "e:" + std::to_string(id);
+  query("INSERT OR REPLACE INTO episode_state SELECT u,k,? FROM records "
+        "WHERE u=? AND k=? AND seq=? AND v!='null'",
+        {state.dump(), user, key, seq});
+  return sqlite3_changes(db) == 1;
 }

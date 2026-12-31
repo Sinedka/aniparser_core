@@ -29,6 +29,9 @@ func TestValidation(t *testing.T) {
 		key, value string
 		want       bool
 	}{
+		{"e:1", `{"generation":"0123456789abcdef0123456789abcdef","title":"A","player":"P","dub":"D"}`, true},
+		{"e:1", `{"generation":"0123456789abcdef0123456789abcdef","title":"A","player":"P"}`, false},
+		{"e:1", "null", true},
 		{"s:1", "4", false}, {"s:1", "2", true}, {"p:1", `{"anime_id":1}`, false},
 		{"f:1", "null", true}, {"a:bufferSeconds", "90", false}, {"a:quality", "null", true},
 		{"a:speed", "null", false}, {"h:0", "true", false}, {"f:9223372036854775808", "true", false},

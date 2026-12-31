@@ -158,7 +158,9 @@ void AccountManager::storeLogin(const J &auth) {
 J AccountManager::friends(const J &input) {
   if (session.is_null()) throw AccountError(401, "Sign in first");
   J body = J::object();
-  for (auto k : {"action", "seq", "relation", "suggestion", "code", "anime_id", "title", "push_token"})
+  for (auto k : {"action", "seq", "relation", "suggestion", "code", "anime_id",
+                 "title", "push_token", "profile_id", "section", "visibility",
+                 "online", "liked", "before"})
     if (input.contains(k)) body[k] = input.at(k);
   return post("/api/ani/friends", body, true);
 }

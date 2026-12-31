@@ -25,6 +25,7 @@ type Op struct {
 	Value json.RawMessage `json:"value"`
 }
 type Batch struct {
+	AlertCursor     *int64 `json:"alert_cursor"`
 	ProfileRevision int64  `json:"profile_revision"`
 	Cursor          int64  `json:"cursor"`
 	Ops             []Op   `json:"ops"`
@@ -96,7 +97,7 @@ func login(e *core.RecordAuthRequestEvent) error {
 	return e.Next()
 }
 
-var keyPattern = regexp.MustCompile(`^([hfsp]:[1-9][0-9]{0,18}|a:(autoNext|opening|speed|seekSeconds|quality))$`)
+var keyPattern = regexp.MustCompile(`^([hfspe]:[1-9][0-9]{0,18}|a:(autoNext|opening|speed|seekSeconds|quality))$`)
 var idPattern = regexp.MustCompile(`^[a-f0-9]{32}$`)
 
 type Progress struct {
@@ -121,6 +122,17 @@ func valid(o Op) bool {
 		return o.Key[0] != 'a' || k == "quality"
 	}
 	switch o.Key[0] {
+	case 'e':
+		var rule map[string]string
+		if json.Unmarshal(o.Value, &rule) != nil || !idPattern.MatchString(rule["generation"]) {
+			return false
+		}
+		for _, name := range []string{"title", "player", "dub"} {
+			if len(rule[name]) > 4096 {
+				return false
+			}
+		}
+		return rule["title"] != "" && (len(rule) == 2 || (len(rule) == 4 && rule["player"] != "" && rule["dub"] != ""))
 	case 'h', 'f':
 		return v == "true"
 	case 's':
@@ -211,17 +223,18 @@ func apply(app core.App, u string, o Op) (Row, error) {
 }
 func exchange(e *core.RequestEvent) error {
 	var b Batch
-	if e.BindBody(&b) != nil || len(b.Ops) > 64 || b.Cursor < 0 {
+	if e.BindBody(&b) != nil || len(b.Ops) > 64 || b.Cursor < 0 || (b.AlertCursor != nil && *b.AlertCursor < 0) {
 		return e.BadRequestError("Invalid batch", nil)
 	}
 	for _, o := range b.Ops {
-		if !valid(o) {
+		if !valid(o) || (o.Key[0] == 'e' && b.AlertCursor == nil) {
 			return e.BadRequestError("Invalid operation", nil)
 		}
 	}
 	u := e.Auth.Id
 	ack := []Row{}
 	changes := []Row{}
+	alerts := []Row{}
 	devices := []Device{}
 	var profile *Profile
 	var requests, unread int
@@ -247,8 +260,14 @@ func exchange(e *core.RequestEvent) error {
 			}
 			ack = append(ack, r)
 		}
-		if err = tx.DB().NewQuery("SELECT k,rev,data FROM entries WHERE owner={:u} AND rev>{:c} ORDER BY rev LIMIT 128").Bind(p).All(&changes); err != nil {
+		if err = tx.DB().NewQuery("SELECT k,rev,data FROM entries WHERE owner={:u} AND k NOT LIKE 'e:%' AND rev>{:c} ORDER BY rev LIMIT 128").Bind(p).All(&changes); err != nil {
 			return err
+		}
+		if b.AlertCursor != nil {
+			p["ac"] = *b.AlertCursor
+			if err = tx.DB().NewQuery("SELECT k,rev,data FROM entries WHERE owner={:u} AND k LIKE 'e:%' AND rev>{:ac} ORDER BY rev LIMIT 128").Bind(p).All(&alerts); err != nil {
+				return err
+			}
 		}
 		if err = unreadCount(tx, u, &unread); err != nil {
 			return err
@@ -275,7 +294,7 @@ func exchange(e *core.RequestEvent) error {
 	if err != nil {
 		return err
 	}
-	return e.JSON(200, map[string]any{"unread_notifications": unread, "friend_requests": requests, "profile": profile, "ack": ack, "changes": changes, "devices": devices, "verified": e.Auth.Verified(), "smtp": e.App.Settings().SMTP.Enabled})
+	return e.JSON(200, map[string]any{"unread_notifications": unread, "friend_requests": requests, "profile": profile, "ack": ack, "changes": changes, "alert_changes": alerts, "devices": devices, "verified": e.Auth.Verified(), "smtp": e.App.Settings().SMTP.Enabled})
 }
 func main() {
 	core.AppMigrations.Register(migrate, nil, "1798600000_sync_v1.go")
@@ -285,6 +304,7 @@ func main() {
 	core.AppMigrations.Register(migrateNotifications, nil, "1798600004_notifications.go")
 	core.AppMigrations.Register(migrateInvites, nil, "1798600005_reusable_invites.go")
 	core.AppMigrations.Register(migratePush, nil, "1798600006_push.go")
+	core.AppMigrations.Register(migrateSocial, nil, "1798600007_social.go")
 	app := pocketbase.New()
 	app.OnRecordAuthRequest("users").BindFunc(login)
 	app.OnRecordAuthWithOAuth2Request("users").BindFunc(func(e *core.RecordAuthWithOAuth2RequestEvent) error {

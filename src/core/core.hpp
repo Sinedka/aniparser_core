@@ -62,6 +62,9 @@ class Core {
   };
   using AppSettingsCallback = std::function<void(AppSettingsSnapshot, bool)>;
 
+  using AlertReply = std::function<void(nlohmann::json)>;
+  nlohmann::json episodeAlerts(const nlohmann::json &request);
+  void checkEpisodeAlert(std::int64_t id, AlertReply reply);
   AppSettingsSnapshot getAppSettings() const;
   yani::Result<AppSettingsSnapshot> updateAppSettings(const nlohmann::json &patch,
                                                        bool ifUnset = false);
@@ -352,6 +355,7 @@ class Core {
   Clock::time_point feed_refreshed_at_{};
   bool feed_updating_ = false;
   std::vector<FeedObserver> feed_callbacks_;
+  std::mutex episode_alert_mutex_;
   std::mutex offline_mutex_;
   struct DownloadBatch;
   using EpisodeKey =

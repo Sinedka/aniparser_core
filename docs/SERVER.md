@@ -134,3 +134,8 @@ login, getAccount, syncNow, subscribeSync, unsubscribeSync, revokeDevice и logo
 доступны через общий протокол. Для сборки нужны SQLite3 и на Linux libsecret-1.
 
 Методы IPC v5 `getAuthProviders`, `beginOAuth`, `finishOAuth` и `updateProfile` описаны в [контракте аккаунтов](SYNC.md).
+
+### Подписки на серии
+
+Оба транспорта используют общий диспетчер [команд уведомлений](../src/server/IPC.md#уведомления-о-сериях).
+Проверка использует подписку Core на карточку и отправляет один итоговый ответ через слабую ссылку на соединение. Таймер и системный показ принадлежат клиенту.

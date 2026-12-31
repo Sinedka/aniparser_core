@@ -14,6 +14,9 @@ import (
 // records are handled by its record hooks. The caller owns the transaction.
 func eraseAccount(tx core.App, user *core.Record) error {
 	for _, sql := range []string{
+		"DELETE FROM profile_hearts WHERE owner={:u} OR viewer={:u}",
+		"DELETE FROM profile_visibility WHERE owner={:u}",
+		"DELETE FROM profile_presence WHERE device IN (SELECT id FROM devices WHERE owner={:u})",
 		"DELETE FROM suggestions WHERE relation IN (SELECT id FROM friendships WHERE inviter={:u} OR applicant={:u})",
 		"DELETE FROM friendships WHERE inviter={:u} OR applicant={:u}",
 		"DELETE FROM friend_links WHERE owner={:u}",

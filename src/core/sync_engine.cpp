@@ -82,7 +82,8 @@ void Core::reload_profile() {
     notify_anime_status_subscribers(static_cast<AnimeStatus>(i), "sync");
 }
 void SyncEngine::switchProfile(bool merge) {
-  std::scoped_lock lock(core.collection_save_mutex_, core.settings_save_mutex_);
+  std::scoped_lock lock(core.collection_save_mutex_, core.settings_save_mutex_,
+                        core.episode_alert_mutex_);
   db.select(account.profile(), merge);
   core.reload_profile();
   ++remoteRevision;
@@ -90,8 +91,9 @@ void SyncEngine::switchProfile(bool merge) {
   state["profile"] = db.profile();
 }
 void SyncEngine::exchange(std::string revoke) {
+  bool alerts = false;
   for (int i = 0; i < 32; ++i) {
-    auto body = db.batch();
+    auto body = db.batch(alerts);
     body["revoke"] = std::exchange(revoke, {});
     body["profile_revision"] = state.at("profile").value("revision", 0LL);
     auto response = account.exchange(body);
@@ -101,7 +103,8 @@ void SyncEngine::exchange(std::string revoke) {
     }
     {
       std::scoped_lock lock(core.collection_save_mutex_,
-                            core.settings_save_mutex_);
+                            core.settings_save_mutex_,
+                            core.episode_alert_mutex_);
       if (db.accept(body, response)) {
         core.reload_profile();
         ++remoteRevision;
@@ -111,7 +114,10 @@ void SyncEngine::exchange(std::string revoke) {
     state["friend_requests"] = response.value("friend_requests", 0);
     for (auto field : {"devices", "verified", "smtp"})
       state[field] = response.at(field);
-    if (response.at("changes").size() < 128 && !db.hasPending()) {
+    alerts = response.contains("alert_changes");
+    if (response.at("changes").size() < 128 &&
+        (!alerts || response.at("alert_changes").size() < 128) &&
+        !db.hasPending(alerts)) {
       delay = 30;
       publish("synced");
       return;

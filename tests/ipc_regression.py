@@ -131,6 +131,25 @@ def main():
             reply = client.request("subscribeAnime", anime_id=1)
             anime = client.event(reply["id"], "anime.updated")["anime"]
             assert anime["players"][0]["dubbers"][0]["episodes"][0]["number"] == "1"
+            rule = dict(id=1, title="Test", enabled=True, player="Kodik", dub="Fixture dub")
+            assert not client.request("setEpisodeAlert", rule={**rule, "id": -1})["ok"]
+            assert client.request("importEpisodeAlerts", rule={**rule, "seen": []})["ok"]
+            alert = client.request("checkEpisodeAlert", anime_id=1)["alert"]
+            assert alert["episodes"] == ["1"]
+            assert client.request("checkEpisodeAlert", anime_id=1)["alert"] == alert
+            assert not client.request("ackEpisodeAlert", anime_id=1, seq=alert["seq"], time=1)["ok"]
+            assert client.request("ackEpisodeAlert", anime_id=1, seq=alert["seq"], time=alert["time"])["accepted"]
+            assert "alert" not in client.request("checkEpisodeAlert", anime_id=1)
+            assert client.request("listEpisodeAlerts")["alerts"][0]["latest"] == alert["text"]
+            assert client.request("setEpisodeAlert", rule=rule)["ok"]
+            assert "alert" not in client.request("checkEpisodeAlert", anime_id=1)
+            for field in ("player", "dub"):
+                assert client.request("setEpisodeAlert", rule=dict(id=1, enabled=False))["alerts"] == []
+                # A tombstone prevents a repeated migration from restoring the rule.
+                assert not client.request("importEpisodeAlerts", rule={**rule, "seen": []})["alerts"]
+                assert client.request("setEpisodeAlert", rule={**rule, field: "Other"})["ok"]
+                assert "alert" not in client.request("checkEpisodeAlert", anime_id=1)
+            print("PASS episode alert baseline, retry, receipt and migration")
             assert client.request("addPlanned", anime_id=42)["ok"]
             assert client.request("addCompleted", anime_id=42)["ok"]
             assert client.request("getStatus", anime_id=42)["status"] == 3
@@ -220,6 +239,19 @@ def main():
                 client.close()
             if process.poll() is None:
                 stop(process)
+
+        for key in ("player", "dub", "seen"):
+            process, client = launch(build / "tests/aniparser_checks", endpoint,
+                                     root / ("filter-" + key), log, True)
+            try:
+                mismatch = {**rule, "seen": [], key: ["1.0"] if key == "seen" else "Other"}
+                assert client.request("importEpisodeAlerts", rule=mismatch)["ok"]
+                result = client.request("checkEpisodeAlert", anime_id=1)
+                assert result["ok"] and "alert" not in result
+            finally:
+                client.close()
+                stop(process)
+        print("PASS exact player and dub, equivalent episode numbers")
 
         process, client = launch(build / "tests/aniparser_checks", root / "feed-error.sock",
                                  root / "feed-data", log, True, {"ANIPARSER_FIXTURE_FEED_ERROR": "1"})

@@ -28,6 +28,12 @@ class Server {
   nlohmann::json accountCommand(const nlohmann::json &j) {
     return core_.accountCommand(j);
   }
+  nlohmann::json episodeAlerts(const nlohmann::json &request) {
+    return core_.episodeAlerts(request);
+  }
+  void checkEpisodeAlert(std::int64_t id, Core::AlertReply reply) {
+    core_.checkEpisodeAlert(id, std::move(reply));
+  }
   void flushSync() { core_.flushSync(); }
   std::uint64_t subscribeSync(Core::SyncCallback cb) {
     return core_.subscribeSync(std::move(cb));

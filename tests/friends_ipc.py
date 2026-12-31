@@ -109,6 +109,29 @@ try:
     assert instances[0][1].request('getAccount')['account']['unread_notifications']==0
     entry=a('list')['people'][0]
     assert entry['state']=='incoming' and entry['display_name']=='Борис'
+    peer=dict(profile_id=entry['profile_id'])
+    assert set(b('privacy')['privacy'].values())=={'friends'}
+    assert a('profile',**peer)['lists']=={}
+    assert 'activity' not in a('profile',**peer)
+    a('profile_list',403,section='favorites',**peer)
+    b('heart',400,liked=True,**peer)
+    b('set_privacy',400,section='unknown',visibility='all')
+    b('set_privacy',400,section='activity',visibility='unknown')
+    for method,aid in [('addFavorite',33),('addPlanned',34),('addWatched',35),('addCompleted',36),('addDropped',37),('addHistory',38)]:
+        assert instances[1][1].request(method,anime_id=aid)['ok']
+    assert instances[1][1].request('syncNow')['account']['status']=='synced'
+    b('presence',online=True,anime_id=33,title='Серия')
+    b('set_privacy',section='favorites',visibility='all')
+    assert c('profile',**peer)['lists']=={'favorites':1}
+    assert c('profile_list',section='favorites',**peer)['ids']==[33]
+    c('profile_list',403,section='history',**peer)
+    for _ in range(2):
+        assert a('heart',liked=True,**peer)['hearts']==1
+    assert b('list')['hearts']==1
+    assert c('heart',liked=True,**peer)['hearts']==2
+    assert not c('heart',liked=False,**peer)['liked']
+    assert a('profile',**peer)['liked']
+    assert a('heart',liked=False,**peer)['hearts']==0
     assert b('list')['people'][0]['state']=='outgoing'
     relation=dict(relation=entry['relation'])
     anime=dict(anime_id=123,title='Тест')
@@ -125,6 +148,19 @@ try:
     relation=dict(relation=a('list')['people'][0]['relation'])
     a('accept',**relation)
     assert b('list')['people'][0]['state']=='friend'
+    assert a('profile',**peer)['activity']=={'anime_id':33,'title':'Серия'}
+    for aid,key in enumerate(['favorites','planned','watching','completed','dropped','history'],33):
+        assert a('profile_list',section=key,**peer)['ids']==[aid],key
+    b('set_privacy',section='completed',visibility='none')
+    a('profile_list',403,section='completed',**peer)
+    assert 'completed' not in a('profile',**peer)['lists']
+    b('set_privacy',section='activity',visibility='all')
+    assert c('profile',**peer)['activity']['anime_id']==33
+    b('presence',online=False)
+    assert c('profile',**peer)['activity'] is None
+    b('set_privacy',section='activity',visibility='none')
+    assert 'activity' not in a('profile',**peer)
+    print('PASS list permissions, activity, profile hearts and isolation')
     accepted=b('inbox')['notifications'][0]
     assert accepted['kind']=='accepted' and accepted['unread']
     assert not a('inbox')['notifications']
@@ -156,8 +192,13 @@ try:
     a('remove',**relation)
     assert not a('inbox')['notifications'] and not b('inbox')['notifications']
     assert not b('list')['suggestions'] and not b('list')['people']
-    b('request',code=link(a))
-    a('accept',relation=b('list')['people'][0]['relation'])
+    assert a('profile',**peer)['state']=='none'
+    a('profile_list',403,section='planned',**peer)
+    a('request_profile',**peer)
+    a('request_profile',409,**peer)
+    assert b('list')['people'][0]['state']=='incoming'
+    b('accept',relation=b('list')['people'][0]['relation'])
+    assert a('profile',**peer)['state']=='friend'
     print('PASS preview, rotation, single use, consent, decline, cancel, unfriend, recommendations, thanks and isolation')
     client,fields=creds.pop(0)
     assert client.request('deleteAccount',confirm=True,**fields)['ok']

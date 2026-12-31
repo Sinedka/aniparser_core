@@ -32,10 +32,14 @@ class UserStorage {
   void saveSettings(const J &);
   void select(std::string profile, bool merge);
   void eraseInactive(const std::string &profile);
-  J batch();
+  J episodeAlerts(std::int64_t id = 0);
+  void
+  saveEpisodeAlert(std::int64_t id, J rule, const J &state, bool importing);
+  bool updateEpisodeState(std::int64_t id, std::int64_t seq, const J &state);
+  J batch(bool alerts);
   J profile();
   void cacheProfile(const J &profile);
-  bool hasPending();
+  bool hasPending(bool alerts);
   void saveProgress(const aniparser::AnimeSaveData &);
   bool accept(const J &sent, const J &reply);
   long long lastSync();

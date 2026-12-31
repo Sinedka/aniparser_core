@@ -33,6 +33,12 @@ func migrateFriends(app core.App) error {
 }
 
 type friendRequest struct {
+	ProfileID  string `json:"profile_id"`
+	Section    string `json:"section"`
+	Visibility string `json:"visibility"`
+	Online     bool   `json:"online"`
+	Liked      *bool  `json:"liked"`
+	Before     int64  `json:"before"`
 	PushToken  string `json:"push_token"`
 	Seq        int64  `json:"seq"`
 	Action     string `json:"action"`
@@ -43,10 +49,11 @@ type friendRequest struct {
 	Title      string `json:"title"`
 }
 type connection struct {
-	Relation string `db:"id" json:"relation"`
-	Name     string `db:"display_name" json:"display_name"`
-	Username string `db:"username" json:"username"`
-	State    string `db:"state" json:"state"`
+	ProfileID string `db:"public_id" json:"profile_id"`
+	Relation  string `db:"id" json:"relation"`
+	Name      string `db:"display_name" json:"display_name"`
+	Username  string `db:"username" json:"username"`
+	State     string `db:"state" json:"state"`
 }
 type recommendation struct {
 	ID       string `db:"id" json:"suggestion"`
@@ -81,6 +88,8 @@ func friends(e *core.RequestEvent) error {
 			return e.UnauthorizedError("Invalid session", nil)
 		}
 		switch r.Action {
+		case "profile", "profile_list", "heart", "privacy", "set_privacy", "presence":
+			return socialProfile(tx, e, r, args, result)
 		case "push_register", "push_unregister":
 			if r.Action == "push_register" && !validPushToken.MatchString(r.PushToken) {
 				return e.BadRequestError("Invalid push token", nil)
@@ -92,8 +101,13 @@ func friends(e *core.RequestEvent) error {
 		case "inbox", "read", "read_all":
 			return inbox(tx, uid, r, result)
 		case "list", "list_shared":
+			var hearts int
+			if err := query("SELECT count(*) FROM profile_hearts WHERE owner={:u}").Row(&hearts); err != nil {
+				return err
+			}
+			result["hearts"] = hearts
 			people := []connection{}
-			if err := query(`SELECT f.id,p.display_name,p.username,
+			if err := query(`SELECT f.id,p.display_name,p.username,p.public_id,
      CASE WHEN f.accepted THEN 'friend' WHEN f.inviter={:u} THEN 'incoming' ELSE 'outgoing' END state
      FROM friendships f JOIN user_profiles p ON p.owner=CASE WHEN f.inviter={:u} THEN f.applicant ELSE f.inviter END
      WHERE f.inviter={:u} OR f.applicant={:u} ORDER BY f.created DESC,f.rowid DESC`).All(&people); err != nil {
@@ -130,7 +144,7 @@ func friends(e *core.RequestEvent) error {
 		case "revoke":
 			_, err := query("DELETE FROM friend_links WHERE owner={:u}").Execute()
 			return err
-		case "create", "create_shared", "preview", "request":
+		case "create", "create_shared", "preview", "request", "request_profile":
 			var profile int
 			if err := query("SELECT count(*) FROM user_profiles WHERE owner={:u}").Row(&profile); err != nil {
 				return err
@@ -163,14 +177,23 @@ func friends(e *core.RequestEvent) error {
 				result["url"] = invitePrefix + code
 				return nil
 			}
-			if len(r.Code) != 26 {
-				return e.BadRequestError("Invalid invite", nil)
-			}
-			args["c"] = digest(r.Code)
 			var owner string
-			if err := query(`SELECT coalesce(max(l.owner),'') FROM friend_links l WHERE code={:c} AND (expires>unixepoch() OR sealed<>'')
+			if r.Action == "request_profile" {
+				var err error
+				owner, err = profileOwner(tx, r.ProfileID)
+				if err != nil {
+					return err
+				}
+			} else {
+				if len(r.Code) != 26 {
+					return e.BadRequestError("Invalid invite", nil)
+				}
+				args["c"] = digest(r.Code)
+
+				if err := query(`SELECT coalesce(max(l.owner),'') FROM friend_links l WHERE code={:c} AND (expires>unixepoch() OR sealed<>'')
     AND NOT EXISTS(SELECT 1 FROM blocked_accounts WHERE owner=l.owner)`).Row(&owner); err != nil {
-				return err
+					return err
+				}
 			}
 			if owner == "" {
 				return e.Error(410, "Expired invite", nil)
@@ -191,6 +214,11 @@ func friends(e *core.RequestEvent) error {
 				if err != nil {
 					return err
 				}
+				var publicID string
+				if err := query("SELECT public_id FROM user_profiles WHERE owner={:o}").Row(&publicID); err != nil {
+					return err
+				}
+				result["profile_id"] = publicID
 				result["username"], result["display_name"], result["avatar"] = p.Username, p.DisplayName, p.Avatar
 				return nil
 			}
@@ -202,8 +230,10 @@ func friends(e *core.RequestEvent) error {
 			if total >= 100 {
 				return e.Error(422, "Friend limit", nil)
 			}
-			if _, err := query("DELETE FROM friend_links WHERE code={:c} AND sealed=''").Execute(); err != nil {
-				return err
+			if r.Action == "request" {
+				if _, err := query("DELETE FROM friend_links WHERE code={:c} AND sealed=''").Execute(); err != nil {
+					return err
+				}
 			}
 			args["id"] = rand.Text()
 			return once("INSERT INTO friendships(id,inviter,applicant) VALUES({:id},{:o},{:u})")

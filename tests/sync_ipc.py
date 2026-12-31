@@ -25,7 +25,7 @@ creds = dict(email=email, password=secret)
 received = threading.Event()
 release = threading.Event()
 sent = []
-offline = hold = False
+offline = hold = legacy_server = False
 
 
 class Relay(BaseHTTPRequestHandler):
@@ -45,6 +45,10 @@ class Relay(BaseHTTPRequestHandler):
         except urllib.error.HTTPError as error:
             res = error
         data = res.read()
+        if legacy_server and self.path == '/api/ani/v1' and res.status == 200:
+            payload = json.loads(data)
+            payload.pop('alert_changes', None)
+            data = json.dumps(payload).encode()
         if self.path == '/api/ani/v1' and res.status == 200 and json.loads(body).get('ops'):
             sent.append((json.loads(body)['ops'], json.loads(data)['ack']))
             if hold:
@@ -107,7 +111,9 @@ try:
     a('addPlanned', anime_id=7)
     play(a, 50)
     a('updateAppSettings', settings={'player': {'speed': 1.5, 'bufferSeconds': 90}})
+    a('importEpisodeAlerts', rule=dict(id=77, title='Guest', enabled=True, seen=['1'], latest='Local', time=10))
     assert a('register', **creds)['account']['status'] == 'synced'
+    assert a('listEpisodeAlerts')['alerts'][0]['latest'] == 'Local'
     handle = 'viewer_'+secrets.token_hex(4)
     profile = dict(username=handle.upper(), display_name='Зритель', avatar='', revision=0)
     saved = a('updateProfile', profile=profile)['account']['profile']
@@ -135,6 +141,31 @@ try:
     a('unsubscribeSync', target_id=sub['id'])
     assert a('isFavorite', anime_id=9)['value']
     print('PASS migration, merge, subscription, playback, favorites, settings')
+    assert b('listEpisodeAlerts')['alerts'][0]['id'] == 77
+    assert 'latest' not in b('listEpisodeAlerts')['alerts'][0]
+    a('setEpisodeAlert', rule=dict(id=77, enabled=False))
+    sync(a)
+    sync(b)
+    rule = dict(id=42, title='Test', enabled=True, player='Kodik', dub='Voice', seen=['1'], latest='Local', time=10)
+    legacy_server = True
+    a('importEpisodeAlerts', rule=rule)
+    a('addFavorite', anime_id=42)
+    sync(a)
+    sync(b)
+    assert b('isFavorite', anime_id=42)['value']
+    assert b('listEpisodeAlerts')['alerts'] == []
+    legacy_server = False
+    sync(a)
+    sync(b)
+    item, = b('listEpisodeAlerts')['alerts']
+    assert item['id'] == 42 and item['dub'] == 'Voice' and item['player'] == 'Kodik'
+    assert 'latest' not in item and 'seen' not in item
+    assert a('listEpisodeAlerts')['alerts'][0]['latest'] == 'Local'
+    b('setEpisodeAlert', rule=dict(id=42, enabled=False))
+    sync(b)
+    sync(a)
+    assert a('listEpisodeAlerts')['alerts'] == []
+    print('PASS episode alert sync, device-local delivery and removal')
     offline = True
     b('addCompleted', anime_id=7)
     play(b, 61)
