@@ -2,14 +2,17 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <title>AniParser</title>
-<style>body{font:18px system-ui;max-width:24em;margin:12vh auto;padding:1em;background:#141916;color:#edf6ef}input,button{box-sizing:border-box;width:100%;font:inherit;padding:.8em;border:none;border-radius:1em;margin:.4em 0}button{background:#a2e8bc}</style>
-<h1>AniParser</h1><form hidden><input type="password" placeholder="Новый пароль" autocomplete="new-password" minlength="8"><button></button></form><p>Откройте ссылку из письма.</p>
+<meta name="theme-color" content="#06120d"><link rel="icon" href="/shared/logo.svg">
+<link rel="stylesheet" href="/shared/base.css?v=4"><link rel="stylesheet" href="/shared/entry.css">
+<body><main><div class="brand"><img src="/shared/logo.svg" alt="">AniParser</div>
+<h1>Подтверждение аккаунта</h1><form hidden><input type="password" placeholder="Новый пароль" autocomplete="new-password" minlength="8"><button></button></form><p>Откройте ссылку из письма.</p>
 <script>
 const [, , action, token] = location.hash.split('/');
 history.replaceState(null,'','/_/');
 const form=document.querySelector('form'), input=document.querySelector('input'), msg=document.querySelector('p');
 const reset=action==='confirm-password-reset';
 if(token && (reset || action==='confirm-verification')){
+ document.querySelector('h1').textContent=reset?'Новый пароль':'Подтверждение почты';
  form.hidden=false; input.hidden=!reset; input.required=reset;
  form.querySelector('button').textContent=reset?'Сохранить пароль':'Подтвердить почту';
  msg.textContent='';
@@ -24,4 +27,4 @@ if(token && (reset || action==='confirm-verification')){
   }catch{msg.textContent='Проверьте данные или запросите новую ссылку.'}
  };
 }
-</script></html>
+</script></main></body></html>

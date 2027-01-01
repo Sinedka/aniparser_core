@@ -115,8 +115,9 @@ try:
     assert a('register', **creds)['account']['status'] == 'synced'
     assert a('listEpisodeAlerts')['alerts'][0]['latest'] == 'Local'
     handle = 'viewer_'+secrets.token_hex(4)
-    profile = dict(username=handle.upper(), display_name='Зритель', avatar='', revision=0)
+    profile = dict(username=handle.upper(), display_name='Зритель', bio='Люблю аниме 🌙', avatar='', revision=0)
     saved = a('updateProfile', profile=profile)['account']['profile']
+    assert saved['bio']==profile['bio']
     assert saved['username'] == handle and saved['revision'] == 1
     assert instances['a'][1].request('updateProfile', profile=profile)['status'] == 412
     b('addFavorite', anime_id=9)

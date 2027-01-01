@@ -9,6 +9,9 @@
     proxy_set_header X-HTTP-Method-Override "";
     add_header Cache-Control "no-store";
     location = /api/health { proxy_pass http://127.0.0.1:18091/api/health; }
+    location /shared/ { root /var/www/aniparser-web; }
+    location = /list/ { rewrite ^ /list.html last; }
+    location = /list.html { internal; root /opt/aniparser-sync; default_type text/html; add_header Referrer-Policy no-referrer; add_header Cache-Control no-store; }
     location = /oauth/callback { alias /opt/aniparser-sync/oauth.html; default_type text/html; add_header Referrer-Policy no-referrer; add_header Cache-Control no-store; }
     location = /_/ { rewrite ^ /confirm.html last; }
     location = /confirm.html { internal; root /opt/aniparser-sync; }
@@ -24,7 +27,7 @@
         client_max_body_size 8k;
         proxy_pass http://127.0.0.1:18091/api/ani/delete-account;
     }
-    location ~ ^/api/ani/(v1|mail|providers|profile|friends)$ {
+    location ~ ^/api/ani/(v1|mail|providers|profile|friends|lists)$ {
         if ($request_method != POST) { return 405; }
         limit_req zone=ani_api burst=64 nodelay;
         proxy_pass http://127.0.0.1:18091$uri;

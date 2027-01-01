@@ -305,6 +305,8 @@ func main() {
 	core.AppMigrations.Register(migrateInvites, nil, "1798600005_reusable_invites.go")
 	core.AppMigrations.Register(migratePush, nil, "1798600006_push.go")
 	core.AppMigrations.Register(migrateSocial, nil, "1798600007_social.go")
+	core.AppMigrations.Register(migrateBio, nil, "1798600008_profile_bio.go")
+	core.AppMigrations.Register(migrateLists, nil, "1798600009_anime_lists.go")
 	app := pocketbase.New()
 	app.OnRecordAuthRequest("users").BindFunc(login)
 	app.OnRecordAuthWithOAuth2Request("users").BindFunc(func(e *core.RecordAuthWithOAuth2RequestEvent) error {
@@ -328,6 +330,7 @@ func main() {
 		e.Router.POST("/api/ani/providers", providers)
 		e.Router.POST("/api/ani/delete-account", deleteAccount).Bind(apis.RequireAuth("users"))
 		e.Router.POST("/api/ani/friends", friends).Bind(apis.RequireAuth("users"))
+		e.Router.POST("/api/ani/lists", animeLists)
 		e.Router.POST("/api/ani/profile", updateProfile).Bind(apis.RequireAuth("users"))
 		e.Router.POST("/api/ani/mail", func(r *core.RequestEvent) error {
 			return r.JSON(200, map[string]bool{"enabled": r.App.Settings().SMTP.Enabled})

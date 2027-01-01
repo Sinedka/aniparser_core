@@ -177,7 +177,7 @@ void process(Server &server,
       client->send(reply);
     } else if (method == "register" || method == "login" ||
                method == "deleteAccount" || method == "logout" ||
-               method == "friends" ||
+               method == "friends" || method == "animeLists" ||
                method == "getAccount" ||
                method == "syncNow" || method == "revokeDevice" ||
                method == "requestPasswordReset" ||
@@ -583,6 +583,12 @@ void process(Server &server,
       auto reply = ok(id);
       reply["anime_id"] = anime_id;
       reply["value"] = server.isFavorite(anime_id);
+      client->send(reply);
+    } else if (method == "getStatuses") {
+      auto reply = ok(id);
+      auto &statuses = reply["statuses"] = Json::array();
+      for (const auto &entry : request.at("anime_ids"))
+        statuses.push_back(server.getStatus(entry.get<std::int64_t>()));
       client->send(reply);
     } else if (method == "getStatus" || method == "getstatus") {
       const auto anime_id = request.at("anime_id").get<std::int64_t>();

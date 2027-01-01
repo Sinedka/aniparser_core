@@ -155,6 +155,9 @@ void AccountManager::storeLogin(const J &auth) {
   }
   session = std::move(next);
 }
+J AccountManager::animeLists(const J &input) {
+  return post("/api/ani/lists", input.at("selection"), !session.is_null());
+}
 J AccountManager::friends(const J &input) {
   if (session.is_null()) throw AccountError(401, "Sign in first");
   J body = J::object();
@@ -198,12 +201,12 @@ void AccountManager::finishOAuth(const J &input) {
 }
 J AccountManager::updateProfile(const J &input) {
   if (session.is_null()) throw AccountError(401, "Sign in first");
-  return post("/api/ani/profile",
-              {{"username", input.at("username")},
-               {"display_name", input.at("display_name")},
-               {"avatar", input.at("avatar")},
-               {"revision", input.at("revision")}},
-              true);
+  J body = {{"username", input.at("username")},
+            {"display_name", input.at("display_name")},
+            {"avatar", input.at("avatar")},
+            {"revision", input.at("revision")}};
+  if (input.contains("bio")) body["bio"] = input.at("bio");
+  return post("/api/ani/profile", body, true);
 }
 bool AccountManager::deleteAccount(const J &input) {
   if (session.is_null()) throw AccountError(401, "Sign in first");

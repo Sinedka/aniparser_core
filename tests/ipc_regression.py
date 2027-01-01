@@ -157,6 +157,10 @@ def main():
                                   dubber="D", episode="1", time=100)["ok"]
             assert client.request("addFavorite", anime_id=1)["ok"]
             assert client.request("addPlanned", anime_id=1)["ok"]
+            assert client.request("getStatuses", anime_ids=[42, 1, 99, 42])["statuses"] == [3, 1, 0, 3]
+            for ids in ([], [1] * 257, [1, 0], [-1], [1.5], [2**63], ["42"], None, 42):
+                assert not client.request("getStatuses", anime_ids=ids)["ok"]
+            assert client.request("getStatuses", anime_ids=[42] * 256)["statuses"] == [3] * 256
             reply = client.request("subscribeAnime", anime_id=1, include_user_state=True)
             card = reply["anime"]
             assert not reply["refreshing"] and card["favorite"] and card["status"] == 1

@@ -134,6 +134,7 @@ J SyncEngine::command(const J &input) {
   }
   std::unique_lock lock(operation);
   try {
+    if (method == "animeLists") return account.animeLists(input);
     if (method == "friends") {
       auto result = account.friends(input);
       auto unread = result.value("unread_notifications", 0);

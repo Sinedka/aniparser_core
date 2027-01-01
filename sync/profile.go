@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/base64"
+	"image"
 	"image/jpeg"
 	"regexp"
 	"strings"
@@ -14,6 +15,7 @@ import (
 )
 
 type Profile struct {
+	Bio         string `db:"bio" json:"bio"`
 	Username    string `db:"username" json:"username"`
 	DisplayName string `db:"display_name" json:"display_name"`
 	Avatar      string `db:"avatar" json:"avatar"`
@@ -25,6 +27,11 @@ func migrateProfiles(app core.App) error {
  owner TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
  username TEXT COLLATE NOCASE UNIQUE NOT NULL, display_name TEXT NOT NULL,
  avatar TEXT NOT NULL, revision INTEGER NOT NULL)`).Execute()
+	return err
+}
+
+func migrateBio(app core.App) error {
+	_, err := app.DB().NewQuery("ALTER TABLE user_profiles ADD COLUMN bio TEXT NOT NULL DEFAULT ''").Execute()
 	return err
 }
 
@@ -40,6 +47,12 @@ func (p *Profile) normalize() bool {
 		if unicode.IsControl(r) || unicode.In(r, unicode.Bidi_Control) {
 			return false
 		}
+	}
+	p.Bio = strings.TrimSpace(strings.ReplaceAll(p.Bio, "\r\n", "\n"))
+	if utf8.RuneCountInString(p.Bio) > 300 || strings.IndexFunc(p.Bio, func(r rune) bool {
+		return (r != '\n' && unicode.IsControl(r)) || unicode.In(r, unicode.Bidi_Control)
+	}) >= 0 {
+		return false
 	}
 	if p.Avatar == "" {
 		return true
@@ -69,15 +82,26 @@ func (p *Profile) normalize() bool {
 }
 func readProfile(app core.App, owner string) (Profile, error) {
 	var rows []Profile
-	err := app.DB().NewQuery("SELECT username,display_name,avatar,revision FROM user_profiles WHERE owner={:u}").Bind(dbx.Params{"u": owner}).All(&rows)
+	err := app.DB().NewQuery("SELECT username,display_name,avatar,revision,bio FROM user_profiles WHERE owner={:u}").Bind(dbx.Params{"u": owner}).All(&rows)
 	if len(rows) == 0 {
 		return Profile{}, err
 	}
 	return rows[0], err
 }
 func updateProfile(e *core.RequestEvent) error {
-	var p Profile
-	if e.BindBody(&p) != nil || !p.normalize() {
+	// Older clients omit bio. An explicitly empty value clears it.
+	var input struct {
+		Profile
+		Bio *string `json:"bio"`
+	}
+	if e.BindBody(&input) != nil {
+		return e.BadRequestError("Invalid profile", nil)
+	}
+	p := input.Profile
+	if input.Bio != nil {
+		p.Bio = *input.Bio
+	}
+	if !p.normalize() {
 		return e.BadRequestError("Invalid profile", nil)
 	}
 	err := e.App.RunInTransaction(func(tx core.App) error {
@@ -96,6 +120,10 @@ func updateProfile(e *core.RequestEvent) error {
 		if current.Revision != p.Revision {
 			return e.Error(412, "Profile changed", nil)
 		}
+		if input.Bio == nil {
+			p.Bio = current.Bio
+		}
+		args["bio"] = p.Bio
 		var taken int
 		if err = tx.DB().NewQuery("SELECT count(*) FROM user_profiles WHERE username={:n} AND owner!={:u}").Bind(args).Row(&taken); err != nil {
 			return err
@@ -103,9 +131,9 @@ func updateProfile(e *core.RequestEvent) error {
 		if taken != 0 {
 			return e.Error(409, "Username taken", nil)
 		}
-		_, err = tx.DB().NewQuery(`INSERT INTO user_profiles(owner,username,display_name,avatar,revision)
- VALUES({:u},{:n},{:d},{:a},{:v}+1) ON CONFLICT(owner) DO UPDATE SET
- username=excluded.username,display_name=excluded.display_name,avatar=excluded.avatar,revision=excluded.revision`).Bind(args).Execute()
+		_, err = tx.DB().NewQuery(`INSERT INTO user_profiles(owner,username,display_name,avatar,revision,bio)
+ VALUES({:u},{:n},{:d},{:a},{:v}+1,{:bio}) ON CONFLICT(owner) DO UPDATE SET
+ username=excluded.username,display_name=excluded.display_name,avatar=excluded.avatar,revision=excluded.revision,bio=excluded.bio`).Bind(args).Execute()
 		return err
 	})
 	if err != nil {
@@ -113,4 +141,31 @@ func updateProfile(e *core.RequestEvent) error {
 	}
 	p.Revision++
 	return e.JSON(200, p)
+}
+
+// Stored avatars are square JPEGs already validated by normalize.
+func avatarPreview(avatar string) string {
+	if len(avatar) < 8192 {
+		return avatar
+	}
+	data, err := base64.StdEncoding.DecodeString(avatar)
+	if err != nil {
+		return ""
+	}
+	src, err := jpeg.Decode(bytes.NewReader(data))
+	if err != nil {
+		return ""
+	}
+	const size = 80
+	thumb := image.NewRGBA(image.Rect(0, 0, size, size))
+	for y := 0; y < size; y++ {
+		for x := 0; x < size; x++ {
+			thumb.Set(x, y, src.At(x*src.Bounds().Dx()/size, y*src.Bounds().Dy()/size))
+		}
+	}
+	var out bytes.Buffer
+	if jpeg.Encode(&out, thumb, &jpeg.Options{Quality: 84}) != nil {
+		return ""
+	}
+	return base64.StdEncoding.EncodeToString(out.Bytes())
 }

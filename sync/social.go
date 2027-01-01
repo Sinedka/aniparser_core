@@ -178,6 +178,8 @@ func socialProfile(tx core.App, e *core.RequestEvent, r friendRequest, p dbx.Par
 	if err != nil {
 		return err
 	}
+	result["mine"] = owner == uid
+	result["bio"] = profile.Bio
 	result["display_name"], result["username"], result["avatar"] = profile.DisplayName, profile.Username, profile.Avatar
 	result["state"], result["relation"] = state, relation
 	counts := map[string]int{}
@@ -208,4 +210,42 @@ func socialProfile(tx core.App, e *core.RequestEvent, r friendRequest, p dbx.Par
 		}
 	}
 	return nil
+}
+
+// Resolve all accepted friends in one query. A hidden status never includes
+// device activity, even if a session is still sending heartbeats.
+type friendStatus struct {
+	Profile string `db:"public_id" json:"-"`
+	State   string `db:"presence" json:"state"`
+	Anime   int64  `db:"anime" json:"anime_id,omitempty,omitzero"`
+	Title   string `db:"title" json:"title,omitempty"`
+}
+
+func friendStatuses(tx core.App, uid string) (map[string]*friendStatus, error) {
+	if uid == "" {
+		return nil, nil
+	}
+	var rows []*friendStatus
+	err := tx.DB().NewQuery(`
+ SELECT p.public_id,
+ CASE WHEN v.audience='none' THEN 'hidden' WHEN a.device IS NULL THEN 'offline'
+      WHEN a.anime>0 THEN 'watching' ELSE 'online' END presence,
+ coalesce(a.anime,0) anime, coalesce(a.title,'') title
+ FROM friendships f
+ JOIN user_profiles p ON p.owner=CASE WHEN f.inviter={:u} THEN f.applicant ELSE f.inviter END
+ LEFT JOIN profile_visibility v ON v.owner=p.owner AND v.section='activity'
+ LEFT JOIN profile_presence a ON coalesce(v.audience,'friends') IN ('friends','all')
+ AND a.device=(SELECT act.device FROM devices d JOIN profile_presence act ON act.device=d.id
+    WHERE d.owner=p.owner AND d.expires>unixepoch() AND act.updated>unixepoch()-75
+    ORDER BY (act.anime>0) DESC,act.updated DESC LIMIT 1)
+ WHERE f.accepted AND (f.inviter={:u} OR f.applicant={:u})
+ AND NOT EXISTS(SELECT 1 FROM blocked_accounts b WHERE b.owner=p.owner)`).Bind(dbx.Params{"u": uid}).All(&rows)
+	if err != nil {
+		return nil, err
+	}
+	result := make(map[string]*friendStatus, len(rows))
+	for _, row := range rows {
+		result[row.Profile] = row
+	}
+	return result, nil
 }
