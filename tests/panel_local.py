@@ -25,7 +25,6 @@ with tempfile.TemporaryDirectory(dir='out') as d:
     root=Path(d).resolve()
     key=secrets.token_urlsafe(36)
     (root/'panel.key').write_text(key)
-    (root/'providers.json').write_text('{}')
     with open('out/panel-test-server.log','w') as log:
         proc=subprocess.Popen([os.environ.get('ANI_SERVER','out/panel-server'),'serve','--dir='+str(root/'db'),'--http=127.0.0.1:18097'],env={**os.environ,'CREDENTIALS_DIRECTORY':str(root)},stdout=log,stderr=log)
         try:
@@ -52,19 +51,19 @@ with tempfile.TemporaryDirectory(dir='out') as d:
             uid=account['id']
             panel('edit',target=uid,username='tester',display='Имя',revision=0)
             panel('edit',412,target=uid,username='old',display='Old',revision=0)
-            assert post('/api/ani/v1',{},auth)['profile']['username']=='tester'
+            assert post('/api/ani/v2',{},auth)['profile']['username']=='tester'
             dev=panel('devices',target=uid)[0]
             panel('device',target=uid,device=dev['id'])
-            post('/api/ani/v1',{},auth,401)
+            post('/api/ani/v2',{},auth,401)
             auth=login()
             panel('block',target=uid)
-            post('/api/ani/v1',{},auth,401)
+            post('/api/ani/v2',{},auth,401)
             time.sleep(3.2)
             login(403)
             panel('unblock',target=uid)
             auth=login()
             panel('revoke',target=uid)
-            post('/api/ani/v1',{},auth,401)
+            post('/api/ani/v2',{},auth,401)
             assert len(panel('list')['events'])==5
             panel('delete',403,target=uid,email=email,password='wrong')
             panel('delete',412,target=uid,email='other@example.com',password=key)

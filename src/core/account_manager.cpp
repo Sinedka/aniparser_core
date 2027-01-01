@@ -103,6 +103,7 @@ std::string AccountManager::email() const {
   return session.is_null() ? "" : session.at("email").get<std::string>();
 }
 J AccountManager::post(std::string path, const J &data, bool authenticated) {
+  if (cancelled.load()) throw AccountError(0, "Service stopping");
   std::string base = "https://sync.aniparser.site";
 #ifdef ANIPARSER_SYNC_TEST
   if (auto url = std::getenv("ANIPARSER_SYNC_TEST_URL")) base = url;
@@ -115,7 +116,10 @@ J AccountManager::post(std::string path, const J &data, bool authenticated) {
   }
   auto r = cpr::Post(cpr::Url{base + path}, headers, cpr::Body{data.dump()},
                      cpr::Redirect{false}, cpr::Timeout{12000},
-                     cpr::ConnectTimeout{4000});
+                     cpr::ConnectTimeout{4000},
+                     cpr::ProgressCallback{[this](auto, auto, auto, auto, auto) {
+                       return !cancelled.load();
+                     }});
   if (r.status_code < 200 || r.status_code >= 300)
     throw AccountError(int(r.status_code), "Account request failed");
   if (r.text.empty()) return J::object();
@@ -244,14 +248,19 @@ bool AccountManager::deleteAccount(const J &input) {
     return false;
   }
 }
-void AccountManager::logout() {
+bool AccountManager::logout() {
   pending = nullptr;
   std::string empty;
   vault(key, &empty);
+  bool revoked = false;
   try {
     exchange({{"revoke", "self"}});
-  } catch (...) {}
+    revoked = true;
+  } catch (...) {
+    // Forget the credential even when the network cannot confirm revocation.
+  }
   session = nullptr;
+  return revoked;
 }
 void AccountManager::mail(std::string email, bool verify) {
   if (!post("/api/ani/mail", J::object()).value("enabled", false))
@@ -260,5 +269,5 @@ void AccountManager::mail(std::string email, bool verify) {
        {{"email", email}});
 }
 J AccountManager::exchange(const J &batch) {
-  return post("/api/ani/v1", batch, true);
+  return post("/api/ani/v2", batch, true);
 }

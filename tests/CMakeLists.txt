@@ -32,3 +32,20 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set_tests_properties(Downloads.OfflinePlayback PROPERTIES TIMEOUT 60 LABELS ipc)
   endif()
 endif()
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND Python3_Interpreter_FOUND)
+  add_test(NAME Storage.WindowAndProgress
+           COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/storage_edits.py"
+                   --build "${PROJECT_BINARY_DIR}")
+  set_tests_properties(Storage.WindowAndProgress PROPERTIES TIMEOUT 60 LABELS ipc)
+  if(ANIPARSER_SYNC_TEST)
+    add_test(NAME Sync.InterruptBlockedTransport
+             COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/sync_shutdown.py"
+                     --build "${PROJECT_BINARY_DIR}")
+    set_tests_properties(Sync.InterruptBlockedTransport PROPERTIES TIMEOUT 20 LABELS ipc)
+  endif()
+endif()
+
+add_executable(adaptive_cache_tests adaptive_cache.cpp)
+target_link_libraries(adaptive_cache_tests PRIVATE aniparser_cache GTest::gtest_main)
+gtest_discover_tests(adaptive_cache_tests PROPERTIES TIMEOUT 60 LABELS offline)

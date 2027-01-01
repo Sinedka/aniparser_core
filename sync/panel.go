@@ -49,6 +49,9 @@ func mountPanel(e *core.ServeEvent) error {
 }
 
 type adminRequest struct {
+	Page         int    `json:"page"`
+	Filter       string `json:"filter"`
+	Query        string `json:"query"`
 	Email        string `json:"email"`
 	Action       string `json:"action"`
 	Password     string `json:"password"`
@@ -103,13 +106,49 @@ func (p *adminPanel) handle(e *core.RequestEvent) error {
 	}
 	switch in.Action {
 	case "list":
+		if in.Page < 0 || len(in.Query) > 1024 {
+			return e.BadRequestError("Invalid page", nil)
+		}
+		filter := "1"
+		switch in.Filter {
+		case "", "all":
+		case "live":
+			filter = "d.sessions>0"
+		case "blocked":
+			filter = "b.owner IS NOT NULL"
+		case "unverified":
+			filter = "u.verified=0"
+		default:
+			return e.BadRequestError("Invalid filter", nil)
+		}
+		search := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(in.Query), "@"))
+		if search != "" {
+			filter += " AND (instr(lower(u.email),{:query}) OR instr(p.username,{:query}) OR instr(p.display_search,{:query}))"
+		}
+		const source = ` FROM users u LEFT JOIN user_profiles p ON p.owner=u.id
+ LEFT JOIN blocked_accounts b ON b.owner=u.id
+ LEFT JOIN (SELECT owner,max(seen) seen,count(*) sessions FROM devices WHERE expires>{:now} GROUP BY owner) d ON d.owner=u.id`
+		const fields = `SELECT u.id,u.email,u.verified,u.created,coalesce(p.username,'') username,
+ coalesce(p.display_name,'') display,coalesce(p.revision,0) revision,coalesce(length(p.avatar),0)>0 photo,
+ b.owner IS NOT NULL blocked,coalesce(d.seen,0) seen,coalesce(d.sessions,0) sessions`
+		const size = 15
+		args := dbx.Params{"query": search, "now": now.Unix(), "size": size}
+		var total, sessions, blocked, found int
 		rows := []dbx.NullStringMap{}
-		err := e.App.DB().NewQuery(`SELECT u.id,u.email,u.verified,u.created,coalesce(p.username,'') username,coalesce(p.display_name,'') display,coalesce(p.revision,0) revision,coalesce(length(p.avatar),0)>0 photo,b.owner IS NOT NULL blocked,coalesce(d.seen,0) seen,coalesce(d.sessions,0) sessions FROM users u LEFT JOIN user_profiles p ON p.owner=u.id LEFT JOIN blocked_accounts b ON b.owner=u.id LEFT JOIN (SELECT owner,max(seen) seen,count(*) sessions FROM devices WHERE expires>unixepoch() GROUP BY owner) d ON d.owner=u.id ORDER BY u.created DESC`).All(&rows)
+		err := e.App.RunInTransaction(func(tx core.App) error {
+			// Use a single database snapshot so page bounds and counts agree.
+			if err := tx.DB().NewQuery("SELECT count(*),coalesce(sum(d.sessions),0),count(b.owner),count(*) FILTER(WHERE "+filter+")"+source).Bind(args).Row(&total, &sessions, &blocked, &found); err != nil {
+				return err
+			}
+			in.Page = min(in.Page, max(0, (found-1)/size))
+			args["offset"] = in.Page * size
+			return tx.DB().NewQuery(fields + source + " WHERE " + filter + " ORDER BY u.created DESC,u.id DESC LIMIT {:size} OFFSET {:offset}").Bind(args).All(&rows)
+		})
 		if err != nil {
 			return err
 		}
 		var ops int64
-		if err = e.App.DB().NewQuery("SELECT count(*) FROM receipts").Row(&ops); err != nil {
+		if err = e.App.DB().NewQuery("SELECT (SELECT count(*) FROM receipts)+coalesce((SELECT sum(total) FROM sync_streams),0)").Row(&ops); err != nil {
 			return err
 		}
 		events := []dbx.NullStringMap{}
@@ -120,7 +159,8 @@ func (p *adminPanel) handle(e *core.RequestEvent) error {
 		if fi, err := os.Stat("/var/lib/aniparser-sync/backup.ok"); err == nil {
 			backup = fi.ModTime().Unix()
 		}
-		return e.JSON(200, map[string]any{"remaining": int(time.Until(expires).Seconds()) + 1, "users": flat(rows), "ops": ops, "backup": backup, "events": flat(events), "smtp": e.App.Settings().SMTP.Enabled})
+		return e.JSON(200, map[string]any{"remaining": int(time.Until(expires).Seconds()) + 1, "users": flat(rows), "page": in.Page, "size": size, "total": total, "found": found, "sessions": sessions, "blocked": blocked,
+			"ops": ops, "backup": backup, "events": flat(events), "smtp": e.App.Settings().SMTP.Enabled})
 	case "devices":
 		rows := []dbx.NullStringMap{}
 		if err := e.App.DB().NewQuery("SELECT id,name,seen FROM devices WHERE owner={:u} AND expires>unixepoch() ORDER BY seen DESC").Bind(dbx.Params{"u": in.Target}).All(&rows); err != nil {
@@ -177,6 +217,7 @@ func (p *adminPanel) handle(e *core.RequestEvent) error {
 			if !in.RemoveAvatar {
 				v.Avatar = old.Avatar
 			}
+			args["search"] = strings.ToLower(v.DisplayName)
 			args["n"], args["m"], args["p"], args["v"] = v.Username, v.DisplayName, v.Avatar, v.Revision+1
 			var taken int
 			if err := tx.DB().NewQuery("SELECT count(*) FROM user_profiles WHERE username={:n} AND owner!={:u}").Bind(args).Row(&taken); err != nil {
@@ -185,7 +226,8 @@ func (p *adminPanel) handle(e *core.RequestEvent) error {
 			if taken != 0 {
 				return e.Error(409, "Username taken", nil)
 			}
-			return run(`INSERT INTO user_profiles(owner,username,display_name,avatar,revision) VALUES({:u},{:n},{:m},{:p},{:v}) ON CONFLICT(owner) DO UPDATE SET username=excluded.username,display_name=excluded.display_name,avatar=excluded.avatar,revision=excluded.revision`)
+			return run(`INSERT INTO user_profiles(owner,username,display_name,avatar,revision,display_search) VALUES({:u},{:n},{:m},{:p},{:v},{:search}) ON CONFLICT(owner) DO UPDATE SET username=excluded.username,display_name=excluded.display_name,avatar=excluded.avatar,revision=excluded.revision,
+ display_search=excluded.display_search,preview=CASE WHEN excluded.avatar='' THEN '' ELSE user_profiles.preview END`)
 		}
 		return errors.New("unknown action")
 	})

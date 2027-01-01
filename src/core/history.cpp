@@ -6,6 +6,7 @@
 #include "core.hpp"
 
 namespace {
+using aniparser::LibraryField;
 bool add_id(std::vector<std::int64_t> &ids, std::int64_t id) {
   if (id <= 0) return false;
   std::erase(ids, id);
@@ -19,11 +20,13 @@ bool remove_id(std::vector<std::int64_t> &ids, std::int64_t id) {
 } // namespace
 
 yani::Result<bool> Core::addHistory(std::int64_t id) {
-  return change_state([id](auto &state) { return add_id(state.history, id); });
+  return change_state(LibraryField::History, id,
+                      [id](auto &state) { return add_id(state.history, id); });
 }
 yani::Result<bool> Core::removeHistory(std::int64_t id) {
-  return change_state(
-      [id](auto &state) { return remove_id(state.history, id); });
+  return change_state(LibraryField::History, id, [id](auto &state) {
+    return remove_id(state.history, id);
+  });
 }
 yani::Result<bool> Core::updateAnimeSaveData(AnimeSaveData data) {
   if (data.anime_id <= 0 || data.player.empty() || data.dubber.empty() ||
@@ -34,7 +37,7 @@ yani::Result<bool> Core::updateAnimeSaveData(AnimeSaveData data) {
   // The limit is checked under the transaction lock, including concurrent
   // inserts.
   return change_state(
-      [&data](auto &state) {
+      LibraryField::Progress, data.anime_id, [&data](auto &state) {
         const auto found = std::find_if(
             state.save_data.begin(), state.save_data.end(),
             [&](const auto &item) { return item.anime_id == data.anime_id; });
@@ -46,11 +49,10 @@ yani::Result<bool> Core::updateAnimeSaveData(AnimeSaveData data) {
           state.save_data.push_back(data);
         }
         return true;
-      },
-      &data);
+      });
 }
 yani::Result<bool> Core::removeAnimeSaveData(std::int64_t id) {
-  return change_state([id](auto &state) {
+  return change_state(LibraryField::Progress, id, [id](auto &state) {
     return id > 0 && std::erase_if(state.save_data, [id](const auto &entry) {
                        return entry.anime_id == id;
                      }) != 0;
@@ -114,12 +116,14 @@ Core::stale_history_ids_locked(std::size_t offset, std::size_t limit) const {
   return stale;
 }
 
-aniparser::PersistentState Core::persistent_state_locked() const {
+aniparser::PersistentState
+Core::persistent_state_locked(bool include_progress) const {
   aniparser::PersistentState state;
   state.history = history_.ids();
   state.favorites = favorites_.ids();
   for (std::size_t index = 0; index < anime_states_.size(); ++index)
     state.anime_states[index] = anime_states_[index].ids();
+  if (!include_progress) return state;
   state.save_data.reserve(anime_save_data_.size());
   for (const auto &[anime_id, data] : anime_save_data_)
     state.save_data.push_back(data);
@@ -199,7 +203,7 @@ void Core::notify_history_subscribers(
           std::any_of(anime_ids.begin(), anime_ids.end(),
                       [&affected](auto id) { return affected.contains(id); });
       if ((!affected.empty() && !contains_affected) ||
-          (affected.empty() && !page_changed && reason!="sync"))
+          (affected.empty() && !page_changed && reason != "sync"))
         continue;
       ++subscription.sequence;
       subscription.anime_ids = std::move(anime_ids);
@@ -269,12 +273,14 @@ void Core::cancelHistorySubscription(HistorySubscriptionId subscription_id) {
 }
 
 yani::Result<bool> Core::addFavorite(std::int64_t id) {
-  return change_state(
-      [id](auto &state) { return add_id(state.favorites, id); });
+  return change_state(LibraryField::Favorite, id, [id](auto &state) {
+    return add_id(state.favorites, id);
+  });
 }
 yani::Result<bool> Core::removeFavorite(std::int64_t id) {
-  return change_state(
-      [id](auto &state) { return remove_id(state.favorites, id); });
+  return change_state(LibraryField::Favorite, id, [id](auto &state) {
+    return remove_id(state.favorites, id);
+  });
 }
 
 bool Core::isFavorite(std::int64_t anime_id) const {
@@ -460,7 +466,7 @@ void Core::cancelFavoritesSubscription(HistorySubscriptionId subscription_id) {
 yani::Result<bool> Core::add_anime_status(AnimeStatus status, std::int64_t id) {
   const auto destination = static_cast<std::size_t>(status);
   if (destination >= anime_states_.size() || id <= 0) return false;
-  return change_state([id, destination](auto &state) {
+  return change_state(LibraryField::Status, id, [id, destination](auto &state) {
     for (auto &ids : state.anime_states) std::erase(ids, id);
     return add_id(state.anime_states[destination], id);
   });
@@ -469,7 +475,7 @@ yani::Result<bool> Core::remove_anime_status(AnimeStatus status,
                                              std::int64_t id) {
   const auto index = static_cast<std::size_t>(status);
   if (index >= anime_states_.size()) return false;
-  return change_state([id, index](auto &state) {
+  return change_state(LibraryField::Status, id, [id, index](auto &state) {
     return remove_id(state.anime_states[index], id);
   });
 }

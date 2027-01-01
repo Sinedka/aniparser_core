@@ -24,10 +24,18 @@ type settings struct {
 
 func configure(app core.App) error {
 	dir := os.Getenv("CREDENTIALS_DIRECTORY")
+	required := os.Getenv("ANIPARSER_REQUIRE_PROVIDERS") == "1"
 	if dir == "" {
+		if required {
+			return errors.New("missing provider credential directory")
+		}
 		return nil
 	}
 	b, err := os.ReadFile(dir + "/providers.json")
+	// Other systemd credentials (e.g. panel.key) also create this directory.
+	if errors.Is(err, os.ErrNotExist) && !required {
+		return nil
+	}
 	if err != nil {
 		return err
 	}

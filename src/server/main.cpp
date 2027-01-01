@@ -37,6 +37,7 @@ int main(int argc, char** argv) {
   std::cout << "IPC server listening on " << endpoint << '\n';
   while (!stop_requested)
     std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  core.requestSyncStop();
   ipc.stop();
   return 0;
 }

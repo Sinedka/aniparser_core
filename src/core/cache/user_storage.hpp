@@ -18,6 +18,7 @@ class UserStorage {
   std::string user = "guest";
   J query(const char*, J args = J::array());
   void transaction(const std::function<void()> &);
+  bool stageSnapshot(const J &sent, const J &reply);
   void put(std::string key, const J &value);
   void write(const aniparser::PersistentState &);
 
@@ -40,7 +41,8 @@ class UserStorage {
   J profile();
   void cacheProfile(const J &profile);
   bool hasPending(bool alerts);
-  void saveProgress(const aniparser::AnimeSaveData &);
+  void saveChange(aniparser::LibraryField, std::int64_t id,
+                  const aniparser::PersistentState &);
   bool accept(const J &sent, const J &reply);
   long long lastSync();
 };

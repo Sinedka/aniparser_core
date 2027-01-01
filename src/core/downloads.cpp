@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
+#include <fstream>
 #include <system_error>
 
 #include "core.hpp"
@@ -501,12 +502,98 @@ Core::setDownloadWatched(std::int64_t anime_id,
   return save_manager_.saveOfflineAnime(record);
 }
 
+namespace {
+constexpr auto removal_journal = "offline-removal.json";
+
+// A journal describes an episode, never a path. Reject symlinks in the
+// download tree before acting on a recovered intent.
+bool safe_parent(const SaveManager &manager, const fs::path &file) {
+  auto dir = file.parent_path();
+  const auto root = fs::absolute(manager.dataDirectory()).lexically_normal();
+  for (int i = 0; i < 4; ++i) {
+    if (fs::is_symlink(fs::symlink_status(dir))) return false;
+    dir = dir.parent_path();
+  }
+  return dir.lexically_normal() == root;
+}
+} // namespace
+
+yani::Result<void>
+SaveManager::beginRemoval(const OfflineAnime &record,
+                          const std::array<std::string, 3> &selection) const {
+  try {
+    const auto file = episode_path(*this, selection, record.download_title);
+    if (!safe_parent(*this, file)) return failure("Invalid download directory");
+    const auto staged = file.string() + ".deleting";
+    if (fs::exists(fs::symlink_status(staged)))
+      return failure("Pending file already exists");
+    const auto status = fs::symlink_status(file);
+    if (fs::exists(status) && !fs::is_regular_file(status))
+      return failure("Download is not a regular file");
+    auto saved =
+        writeStorageFile(removal_journal, {{"version", 1},
+                                           {"anime_id", record.anime.anime_id},
+                                           {"title", record.download_title},
+                                           {"selection", selection}});
+    if (!saved) return saved;
+    if (fs::is_regular_file(status)) fs::rename(file, staged);
+    return {};
+  } catch (const std::exception &e) { return failure(e.what()); }
+}
+
+yani::Result<void> SaveManager::recoverRemoval() const {
+  if (dataDirectory().empty()) return {};
+  try {
+    const auto journal = dataDirectory() / removal_journal;
+    const auto status = fs::symlink_status(journal);
+    if (!fs::exists(status)) return {};
+    if (!fs::is_regular_file(status)) return failure("Invalid removal journal");
+    std::ifstream input(journal);
+    const auto doc = nlohmann::json::parse(input);
+    input.close();
+    if (doc.at("version") != 1 || !doc.at("anime_id").is_number_integer() ||
+        doc.at("anime_id") <= 0 || doc.at("anime_id") > INT64_MAX ||
+        !doc.at("selection").is_array() || doc.at("selection").size() != 3)
+      return failure("Invalid removal journal");
+    const auto id = doc.at("anime_id").get<std::int64_t>();
+    const auto title = doc.at("title").get<std::string>();
+    const auto selection =
+        doc.at("selection").get<std::array<std::string, 3>>();
+    const auto file = episode_path(*this, selection, title);
+    if (!safe_parent(*this, file)) return failure("Invalid download directory");
+    const auto staged = file.string() + ".deleting";
+    const auto pending = fs::symlink_status(staged);
+    if (fs::exists(pending) && !fs::is_regular_file(pending))
+      return failure("Invalid staged file");
+    auto record = loadOfflineAnime(id);
+    if (!record) return std::unexpected(record.error());
+    if (*record && (*record)->download_title == title &&
+        (*record)->episodes.contains(selection)) {
+      if (fs::exists(pending)) {
+        if (fs::exists(fs::symlink_status(file)))
+          return failure("Cannot restore over an existing download");
+        fs::rename(staged, file);
+      }
+    } else {
+      if (fs::exists(pending)) fs::remove(staged);
+      if (!fs::exists(fs::symlink_status(file))) {
+        const auto verified = file.string() + ".verified";
+        if (fs::is_regular_file(fs::symlink_status(verified)))
+          fs::remove(verified);
+      }
+    }
+    fs::remove(journal);
+    return {};
+  } catch (const std::exception &e) { return failure(e.what()); }
+}
+
 // Resolve against the stored episode selection. A client cannot supply an
 // arbitrary path to unlink, even inside the service data directory.
 yani::Result<void> Core::removeDownload(std::int64_t anime_id,
                                         const std::string &path) {
   std::lock_guard lock(download_mutex_);
   std::lock_guard storage(offline_mutex_);
+  if (auto pending = save_manager_.recoverRemoval(); !pending) return pending;
   auto current = save_manager_.loadOfflineAnime(anime_id);
   if (!current) return std::unexpected(current.error());
   if (!*current) return failure("Missing offline anime record");
@@ -517,33 +604,26 @@ yani::Result<void> Core::removeDownload(std::int64_t anime_id,
     if (path_argument(file) != path) continue;
     if (transfers_.contains({anime_id, player, dubber, episode}))
       return failure("Episode is downloading");
-    // Keep the bytes recoverable until the metadata transaction commits.
-    std::error_code ec;
-    const auto staged = file.string() + ".deleting";
-    const bool present = fs::is_regular_file(file, ec);
-    if (ec && ec != std::errc::no_such_file_or_directory)
-      return failure(ec.message());
-    if (present) {
-      fs::rename(file, staged, ec);
-      if (ec) return failure(ec.message());
-    }
+    auto intent = save_manager_.beginRemoval(**current, selection);
+    if (!intent) return intent;
     (*current)->watched.erase(selection);
     (*current)->episodes.erase(selection);
     const bool last = (*current)->episodes.empty();
     auto result = last ? save_manager_.removeOfflineAnime(anime_id)
                        : save_manager_.saveOfflineAnime(**current);
+    auto cleanup = save_manager_.recoverRemoval();
     if (!result && !(result.error().data.is_object() &&
-                     result.error().data.value("committed", false))) {
-      if (present) fs::rename(staged, file, ec);
+                     result.error().data.value("committed", false)))
       return result;
-    }
-    fs::remove(staged, ec);
-    fs::remove(file.string() + ".verified", ec);
     if (last) {
       std::lock_guard cache(mutex_);
       anime_cache_.unpinOffline(anime_id);
     }
-    return {};
+    if (!cleanup) {
+      cleanup.error().data = {{"committed", true}};
+      return cleanup;
+    }
+    return result;
   }
   return failure("Unknown offline file");
 }

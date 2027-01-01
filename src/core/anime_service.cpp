@@ -108,7 +108,9 @@ Core::AnimeSubscriptionId Core::subscribeAnime(std::int64_t anime_id,
       if (response) updated = *response;
       else error = response.error();
       callbacks = anime_cache_.finishRefresh(anime_id, updated);
-      if (response || offline) updated = anime_cache_.get(anime_id);
+      // Even if an oversized entry is immediately evicted, subscribers
+      // still own the successful response.
+      if (!response && offline) updated = anime_cache_.get(anime_id);
     }
     for (auto &pending : callbacks) {
       try {

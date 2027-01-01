@@ -28,13 +28,20 @@ class SaveManager {
   yani::Result<std::optional<OfflineAnime>>
   loadOfflineAnime(std::int64_t id) const;
   yani::Result<void> removeOfflineAnime(std::int64_t id) const;
+  // Serialized by Core's offline mutex, also replayed at startup.
+  yani::Result<void> beginRemoval(const OfflineAnime &,
+                                  const std::array<std::string, 3> &) const;
+  yani::Result<void> recoverRemoval() const;
   void visitOfflineAnime(
       const std::function<void(const yani::AnimeResult &)> &visit) const;
   yani::Result<void> saveOfflineAnime(const OfflineAnime &record) const;
   const std::filesystem::path &dataDirectory() const { return data_directory_; }
 
-  UserStorage &storage(){return storage_;}
-  yani::Result<void> saveProgress(const aniparser::AnimeSaveData& data) const;
+  UserStorage &storage() { return storage_; }
+  yani::Result<void> saveChange(aniparser::LibraryField,
+                                std::int64_t id,
+                                const aniparser::PersistentState &) const;
+
   private:
   yani::Result<aniparser::PersistentState> legacyState() const;
   static std::filesystem::path resolveDataDirectory();

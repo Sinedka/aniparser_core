@@ -32,7 +32,7 @@ def account():
 
 a, ha = account()
 b, hb = account()
-path = '/api/ani/v1'
+path = '/api/ani/v2'
 # 2x2 JPEG with a marker after the end of the image.
 avatar = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAMCAgICAgMCAgIDAwMDBAYEBAQEBAgGBgUGCQgKCgkICQkKDA8MCgsOCwkJDRENDg8QEBEQCgwSExIQEw8QEBD/wAALCAACAAIBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AKp//2XByaXZhdGUtbWV0YWRhdGE="
 profile = dict(owner=b, username='u_'+secrets.token_hex(7), display_name='Viewer', avatar=avatar, revision=0)
@@ -46,12 +46,20 @@ assert not call(path, dict(owner=a), hb).get('profile')
 assert call(endpoint, dict(profile, revision=1, avatar=''), ha)['avatar'] == ''
 print('PASS avatar upload, metadata removal, owner isolation and removal')
 op = dict(id=secrets.token_hex(16), key='f:8', value=True, base=0)
-first = call(path, dict(ops=[op]), ha)
+call('/api/ani/v1',dict(ops=[op]),ha,426)
+epoch = call(path,{},ha)['epoch']
+assert not call(path,{},ha)['changes']
+stream = secrets.token_hex(16)
+packet = dict(epoch=epoch,stream=stream,sequence=1,ops=[op])
+first = call(path, packet, ha)
+assert call(path,packet,ha)['ack']==first['ack']
+call(path,dict(packet,sequence=3),ha,409)
+call(path,dict(packet,ops=[dict(op,key='f:99')]),ha,409)
 assert first['changes'] == first['ack']
 device = first['devices'][0]['id']
 call(path, dict(ops=[op]), {**hb, 'X-Session': ha['X-Session']}, 401)
 assert not call(path, dict(owner=a, revoke=device, cursor=0), hb)['changes']
-assert call(path, dict(ops=[op], owner=a), hb)['ack'] != first['ack']
+assert call(path, dict(packet, owner=a), hb)['ack'] != first['ack']
 assert call(path, {}, ha)['changes'] == first['changes']
 bad = dict(op, id=secrets.token_hex(16), key='f:3')
 call(path, dict(ops=[bad, dict(bad, key='bad')]), ha, 400)

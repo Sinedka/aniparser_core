@@ -119,7 +119,7 @@ with ThreadingTCPServer(('127.0.0.1', 0), Mail) as mail, ThreadingHTTPServer(('1
                               redirectURL=start['redirectURL'], codeVerifier=start['codeVerifier']))
                 assert result['record']['email'] == provider+'@example.com'
                 assert set(result['meta']) == {'session'}
-                assert post('ani/v1', {}, {'Authorization':result['token'], 'X-Session':result['meta']['session']})['verified']
+                assert post('ani/v2', {}, {'Authorization':result['token'], 'X-Session':result['meta']['session']})['verified']
                 print('PASS', provider, 'fixture OAuth exchange, provision and device session')
             if os.environ.get('ANI_TEST_CORE'):
                 from ipc_regression import launch, stop

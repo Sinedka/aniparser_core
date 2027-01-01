@@ -27,7 +27,7 @@ func eraseAccount(tx core.App, user *core.Record) error {
 			return err
 		}
 	}
-	for _, table := range []string{"devices", "entries", "receipts", "user_profiles", "blocked_accounts"} {
+	for _, table := range []string{"devices", "entries", "receipts", "sync_streams", "user_profiles", "blocked_accounts"} {
 		if _, err := tx.DB().NewQuery("DELETE FROM " + table + " WHERE owner={:u}").Bind(dbx.Params{"u": user.Id}).Execute(); err != nil {
 			return err
 		}

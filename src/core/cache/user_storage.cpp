@@ -2,10 +2,12 @@
 
 #include <sqlite3.h>
 
+#include <algorithm>
 #include <ctime>
-#include <map>
 #include <memory>
+#include <ranges>
 #include <stdexcept>
+#include <unordered_set>
 using J = nlohmann::json;
 using State = aniparser::PersistentState;
 using namespace std::string_literals;
@@ -75,7 +77,7 @@ UserStorage::UserStorage(const std::filesystem::path &path) {
     query("PRAGMA synchronous=FULL");
     transaction([&] {
       auto version = query("PRAGMA user_version")[0][0].get<int>();
-      if (version > 2) throw std::runtime_error("unsupported schema");
+      if (version > 3) throw std::runtime_error("unsupported schema");
       query("CREATE TABLE IF NOT EXISTS episode_state(u TEXT,k TEXT,v TEXT,"
             "PRIMARY KEY(u,k))");
       query("CREATE TABLE IF NOT EXISTS episode_cursor(u TEXT PRIMARY KEY,rev "
@@ -96,6 +98,13 @@ UserStorage::UserStorage(const std::filesystem::path &path) {
         query("CREATE TABLE profile_cache(u TEXT PRIMARY KEY,document TEXT NOT "
               "NULL)");
         query("PRAGMA user_version=2");
+      }
+      if (version < 3) {
+        query("CREATE TABLE sync_state(u TEXT PRIMARY KEY,epoch TEXT,stream TEXT,n INTEGER)");
+        query("CREATE TABLE sync_download(u TEXT PRIMARY KEY,epoch TEXT,c INTEGER,a INTEGER)");
+        query("CREATE TABLE sync_stage(u TEXT,k TEXT,v TEXT,rev INTEGER,PRIMARY KEY(u,k))");
+        query("CREATE TABLE sync_archive(u TEXT,epoch TEXT,seq INTEGER,k TEXT,v TEXT,rev INTEGER,PRIMARY KEY(u,epoch,k))");
+        query("PRAGMA user_version=3");
       }
     });
   } catch (...) {
@@ -161,50 +170,37 @@ void UserStorage::put(std::string k, const J &v) {
           "u,k,v,rev,lower(hex(randomblob(16))) FROM records WHERE u=? AND k=?",
           {u, k});
 }
+namespace {
+J progress_value(const aniparser::AnimeSaveData &p) {
+  return {{"anime_id", p.anime_id},
+          {"player", p.player},
+          {"dubber", p.dubber},
+          {"episode", p.episode},
+          {"time", p.time}};
+}
+} // namespace
+
+// Legacy import is additive. A snapshot can be windowed, so its omissions
+// are never evidence of deletion. Explicit edits go through saveChange.
 void UserStorage::write(const State &s) {
-  std::map<std::string, J> old;
-  std::map<std::string, std::string> front;
-  std::map<std::string, int> counts;
-  for (auto &row :
-       query("SELECT k,v FROM records WHERE u=? AND v!='null' AND "
-             "k NOT LIKE 'a:%' AND k NOT LIKE 'e:%' ORDER BY seq DESC",
-             {user})) {
-    auto k = row[0].get<std::string>();
-    auto v = J::parse(row[1].get<std::string>());
-    auto group = k[0] == 's' ? "s" + v.dump() : k.substr(0, 1);
-    // The IPC collection view is bounded. Never synthesize deletions for
-    // overflow rows that the in-memory view could not have contained.
-    if (k[0] != 'p' && ++counts[group] > 1000) continue;
-    old[k] = v;
-    front.try_emplace(group, k);
-  }
-  auto update = [&](std::string k, J v, bool touch = false) {
-    auto it = old.find(k);
-    if (it == old.end() || it->second != v || touch) put(k, v);
-    old.erase(k);
+  auto upsert = [&](const std::string &key, const J &v) {
+    if (query("SELECT 1 FROM records WHERE u=? AND k=? AND v=?",
+              {user, key, v.dump()})
+            .empty())
+      put(key, v);
   };
   auto list = [&](const auto &ids, std::string prefix, J value) {
-    for (auto it = ids.rbegin(); it != ids.rend(); ++it) {
-      auto k = prefix + ":" + std::to_string(*it);
-      auto group = prefix == "s" ? prefix + value.dump() : prefix;
-      // A removal naturally exposes the next item without a new visit.
-      update(k, value,
-             *it == ids.front() && front[group] != k &&
-                 std::any_of(ids.begin(), ids.end(), [&](auto n) {
-                   return prefix + ":" + std::to_string(n) == front[group];
-                 }));
-    }
+    for (auto it = ids.rbegin(); it != ids.rend(); ++it)
+      upsert(prefix + ":" + std::to_string(*it), value);
   };
   list(s.history, "h", true);
   list(s.favorites, "f", true);
-  for (size_t i = 0; i < 4; i++) list(s.anime_states[i], "s", i);
-  for (auto &p : s.save_data)
-    update("p:" + std::to_string(p.anime_id), {{"anime_id", p.anime_id},
-                                               {"player", p.player},
-                                               {"dubber", p.dubber},
-                                               {"episode", p.episode},
-                                               {"time", p.time}});
-  for (auto &[k, v] : old) put(k, nullptr);
+  std::unordered_set<std::int64_t> seen;
+  for (size_t i = 0; i < s.anime_states.size(); ++i)
+    for (auto id : std::views::reverse(s.anime_states[i]))
+      if (seen.insert(id).second) upsert("s:" + std::to_string(id), i);
+  for (const auto &p : s.save_data)
+    upsert("p:" + std::to_string(p.anime_id), progress_value(p));
 }
 void UserStorage::save(const State &s) {
   std::lock_guard l(mutex);
@@ -262,6 +258,10 @@ void UserStorage::eraseInactive(const std::string &profile) {
     query("DELETE FROM episode_state WHERE u=?", {profile});
     query("DELETE FROM episode_cursor WHERE u=?", {profile});
     query("DELETE FROM profile_cache WHERE u=?", {profile});
+    query("DELETE FROM sync_state WHERE u=?", {profile});
+    query("DELETE FROM sync_stage WHERE u=?", {profile});
+    query("DELETE FROM sync_download WHERE u=?", {profile});
+    query("DELETE FROM sync_archive WHERE u=?", {profile});
     query("DELETE FROM profiles WHERE u=?", {profile});
   });
 }
@@ -272,19 +272,42 @@ bool UserStorage::hasPending(bool alerts) {
                 {user, int(alerts)})
               .empty();
 }
-void UserStorage::saveProgress(const aniparser::AnimeSaveData &p) {
+void UserStorage::saveChange(aniparser::LibraryField field,
+                             std::int64_t id,
+                             const State &s) {
+  using enum aniparser::LibraryField;
+  J value = nullptr;
+  std::string key;
+  switch (field) {
+  case History:
+    key = "h:";
+    if (std::ranges::find(s.history, id) != s.history.end()) value = true;
+    break;
+  case Favorite:
+    key = "f:";
+    if (std::ranges::find(s.favorites, id) != s.favorites.end()) value = true;
+    break;
+  case Status:
+    key = "s:";
+    for (size_t i = 0; i < s.anime_states.size(); ++i) {
+      const auto &ids = s.anime_states[i];
+      if (std::ranges::find(ids, id) != ids.end()) value = i;
+    }
+    break;
+  case Progress:
+    key = "p:";
+    for (const auto &p : s.save_data)
+      if (p.anime_id == id) value = progress_value(p);
+    break;
+  }
+  key += std::to_string(id);
   std::lock_guard l(mutex);
-  auto k = "p:" + std::to_string(p.anime_id);
-  J v = {{"anime_id", p.anime_id},
-         {"player", p.player},
-         {"dubber", p.dubber},
-         {"episode", p.episode},
-         {"time", p.time}};
   transaction([&] {
-    if (query("SELECT 1 FROM records WHERE u=? AND k=? AND v=?",
-              {user, k, v.dump()})
-            .empty())
-      put(k, v);
+    if (field == Progress &&
+        !query("SELECT 1 FROM records WHERE u=? AND k=? AND v=?",
+               {user, key, value.dump()}).empty())
+      return;
+    put(key, value);
   });
 }
 J UserStorage::profile() {
@@ -306,6 +329,21 @@ J UserStorage::batch(bool alerts) {
   body["alert_cursor"] =
       query("SELECT coalesce(max(rev),0) FROM episode_cursor WHERE u=?",
             {user})[0][0];
+  const auto pending =
+      query("SELECT epoch,c,a FROM sync_download WHERE u=?", {user});
+  if (!pending.empty()) {
+    body["snapshot"] = true;
+    body["epoch"] = pending[0][0];
+    body["cursor"] = pending[0][1];
+    body["alert_cursor"] = pending[0][2];
+    return body;
+  }
+  const auto checkpoint =
+      query("SELECT epoch,stream,n FROM sync_state WHERE u=?", {user});
+  if (checkpoint.empty()) return body;
+  body["epoch"] = checkpoint[0][0];
+  body["stream"] = checkpoint[0][1];
+  body["sequence"] = checkpoint[0][2];
   transaction([&] {
     if (query("SELECT 1 FROM outbox WHERE u=? AND flight=1 AND (? OR k NOT "
               "LIKE 'e:%') LIMIT 1",
@@ -327,10 +365,79 @@ J UserStorage::batch(bool alerts) {
   });
   return body;
 }
+// Download both feeds into staging. Readers keep the old library until the
+// last page. Local edits during the download stay in outbox and win locally.
+bool UserStorage::stageSnapshot(const J &sent, const J &reply) {
+  const auto epoch = reply.at("epoch").get<std::string>();
+  if (epoch.size() != 32) throw std::runtime_error("Invalid sync generation");
+  const bool reset = reply.at("reset");
+  if (reset) query("DELETE FROM sync_stage WHERE u=?", {user});
+  else if (sent.at("epoch") != epoch)
+    throw std::runtime_error("Generation changed");
+  auto page = [&](const char* name, const char* cursor) {
+    auto rev = reset ? 0LL : sent.at(cursor).get<long long>();
+    for (auto &row : reply.at(name)) {
+      auto next = row.at("rev").get<long long>();
+      if (next <= rev) throw std::runtime_error("Invalid snapshot order");
+      rev = next;
+      query("INSERT OR REPLACE INTO sync_stage VALUES(?,?,?,?)",
+            {user, row.at("key"), row.at("data"), rev});
+    }
+    return rev;
+  };
+  auto c = page("changes", "cursor");
+  auto a = page("alert_changes", "alert_cursor");
+  if (reply.at("changes").size() >= 128 ||
+      reply.at("alert_changes").size() >= 128) {
+    query("INSERT OR REPLACE INTO sync_download VALUES(?,?,?,?)",
+          {user, epoch, c, a});
+    return false;
+  }
+  // Archive before replacing, including records absent from the restored DB.
+  query("INSERT OR REPLACE INTO sync_archive SELECT u,?,seq,k,v,rev FROM "
+        "records WHERE u=?",
+        {epoch, user});
+  query("DELETE FROM episode_state WHERE u=?1 AND NOT EXISTS(SELECT 1 FROM "
+        "records r JOIN sync_stage s ON s.u=r.u AND s.k=r.k AND s.v=r.v WHERE "
+        "r.u=?1 AND r.k=episode_state.k) AND NOT EXISTS(SELECT 1 FROM outbox o "
+        "WHERE o.u=?1 AND o.k=episode_state.k)",
+        {user});
+  query("DELETE FROM records WHERE u=?1 AND NOT EXISTS(SELECT 1 FROM outbox o "
+        "WHERE o.u=?1 AND o.k=records.k)",
+        {user});
+  query("INSERT OR IGNORE INTO records(u,k,v,rev) SELECT u,k,v,rev FROM "
+        "sync_stage WHERE u=? ORDER BY rev",
+        {user});
+  // Preserve local pending values, but discard obsolete generation revisions.
+  query("UPDATE records SET rev=0 WHERE u=?1 AND EXISTS(SELECT 1 FROM outbox o "
+        "WHERE o.u=?1 AND o.k=records.k)",
+        {user});
+  // On the first v1 -> v2 handshake preserve a valid old base. Otherwise an
+  // offline edit would overwrite a newer remote change without conflict checks.
+  query("UPDATE outbox SET base=coalesce((SELECT rev FROM sync_stage s WHERE "
+        "s.u=outbox.u AND s.k=outbox.k),0) WHERE u=? AND (base>coalesce("
+        "(SELECT rev FROM sync_stage s WHERE s.u=outbox.u AND s.k=outbox.k),0) OR "
+        "EXISTS(SELECT 1 FROM sync_state WHERE u=?))",
+        {user, user});
+  query("UPDATE profiles SET cursor=?,last=unixepoch() WHERE u=?", {c, user});
+  query("INSERT OR REPLACE INTO episode_cursor VALUES(?,?)", {user, a});
+  query("INSERT OR REPLACE INTO sync_state "
+        "VALUES(?,?,lower(hex(randomblob(16))),1)",
+        {user, epoch});
+  query("DELETE FROM sync_stage WHERE u=?", {user});
+  query("DELETE FROM sync_download WHERE u=?", {user});
+  return true;
+}
 bool UserStorage::accept(const J &sent, const J &reply) {
   std::lock_guard l(mutex);
   bool changed = false;
   transaction([&] {
+    if (reply.value("reset", false) || sent.value("snapshot", false)) {
+      changed = stageSnapshot(sent, reply);
+      return;
+    }
+    if (reply.at("epoch") != sent.at("epoch"))
+      throw std::runtime_error("Wrong generation");
     auto &ack = reply.at("ack");
     auto &ops = sent.at("ops");
     if (ack.size() != ops.size())
@@ -366,6 +473,12 @@ bool UserStorage::accept(const J &sent, const J &reply) {
         throw std::runtime_error("Wrong acknowledgement");
       query("DELETE FROM outbox WHERE u=? AND id=?", {user, ops[i].at("id")});
       apply(ack[i], ack[i].at("data") == ops[i].at("value").dump());
+    }
+    if (!ops.empty()) {
+      query("UPDATE sync_state SET n=n+1 WHERE u=? AND stream=? AND n=?",
+            {user, sent.at("stream"), sent.at("sequence")});
+      if (query("SELECT changes()")[0][0] != 1)
+        throw std::runtime_error("Stale batch");
     }
     auto cursor = sent.at("cursor");
     for (auto &r : reply.at("changes")) {

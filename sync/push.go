@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sync"
 	"time"
 
 	"github.com/pocketbase/dbx"
@@ -109,35 +110,58 @@ func (s pushClient) flush(ctx context.Context, app core.App) error {
  WHERE due<=unixepoch() AND expires>unixepoch() ORDER BY due LIMIT 20`).All(&jobs); err != nil {
 		return err
 	}
+	// Limit concurrency independently of the SQL page size. Wait for every
+	// worker before the next flush or database shutdown.
+	const parallel = 4
+	var workers sync.WaitGroup
+	queue := make(chan pushJob, len(jobs))
 	for _, j := range jobs {
+		queue <- j
+	}
+	close(queue)
+	errs := make(chan error, len(jobs))
+	for range min(parallel, len(jobs)) {
+		workers.Go(func() {
+			for j := range queue {
+				if err := s.deliver(ctx, app, j); err != nil {
+					errs <- err
+				}
+			}
+		})
+	}
+	workers.Wait()
+	close(errs)
+	return <-errs
+}
+
+func (s pushClient) deliver(ctx context.Context, app core.App, j pushJob) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	p := dbx.Params{"device": j.Device, "t": j.Token, "seq": j.Seq}
+	var unread int
+	if err := app.DB().NewQuery(`SELECT count(*) FROM push_devices p JOIN devices d ON d.id=p.device
+ JOIN friend_notifications n ON n.owner=d.owner WHERE p.device={:device} AND p.token={:t}
+ AND p.seq={:seq} AND d.expires>unixepoch() AND n.unread=1 AND n.created>unixepoch()-86400`).Bind(p).Row(&unread); err != nil {
+		return err
+	}
+	status := 200
+	if unread > 0 {
+		status = s.send(ctx, j.Token)
+	}
+	sql := "UPDATE push_devices SET due=NULL,seq=NULL,attempts=0"
+	if status == 404 {
+		sql = "DELETE FROM push_devices"
+	} else if status != 200 {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		p := dbx.Params{"device": j.Device, "t": j.Token, "seq": j.Seq}
-		var unread int
-		if err := app.DB().NewQuery(`SELECT count(*) FROM push_devices p JOIN devices d ON d.id=p.device
- JOIN friend_notifications n ON n.owner=d.owner WHERE p.device={:device} AND p.token={:t}
- AND p.seq={:seq} AND d.expires>unixepoch() AND n.unread=1 AND n.created>unixepoch()-86400`).Bind(p).Row(&unread); err != nil {
-			return err
-		}
-		status := 200
-		if unread > 0 {
-			status = s.send(ctx, j.Token)
-		}
-		sql := "UPDATE push_devices SET due=NULL,seq=NULL,attempts=0"
-		if status == 404 {
-			sql = "DELETE FROM push_devices"
-		} else if status != 200 {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			app.Logger().Warn("FCM delivery deferred", "status", status)
-			sql = "UPDATE push_devices SET attempts=attempts+1,due=unixepoch()+min(3600,60 << min(attempts,6))"
-		}
-		// A newer event or token may have arrived during the HTTP call.
-		if _, err := app.DB().NewQuery(sql + " WHERE device={:device} AND token={:t} AND seq={:seq}").Bind(p).Execute(); err != nil {
-			return err
-		}
+		app.Logger().Warn("FCM delivery deferred", "status", status)
+		sql = "UPDATE push_devices SET attempts=attempts+1,due=unixepoch()+min(3600,60 << min(attempts,6))"
+	}
+	// A newer event or token may have arrived during the HTTP call.
+	if _, err := app.DB().NewQuery(sql + " WHERE device={:device} AND token={:t} AND seq={:seq}").Bind(p).Execute(); err != nil {
+		return err
 	}
 	return nil
 }

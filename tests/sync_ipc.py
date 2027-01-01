@@ -45,11 +45,11 @@ class Relay(BaseHTTPRequestHandler):
         except urllib.error.HTTPError as error:
             res = error
         data = res.read()
-        if legacy_server and self.path == '/api/ani/v1' and res.status == 200:
+        if legacy_server and self.path == '/api/ani/v2' and res.status == 200:
             payload = json.loads(data)
             payload.pop('alert_changes', None)
             data = json.dumps(payload).encode()
-        if self.path == '/api/ani/v1' and res.status == 200 and json.loads(body).get('ops'):
+        if self.path == '/api/ani/v2' and res.status == 200 and json.loads(body).get('ops'):
             sent.append((json.loads(body)['ops'], json.loads(data)['ack']))
             if hold:
                 received.set()
@@ -149,15 +149,13 @@ try:
     sync(b)
     rule = dict(id=42, title='Test', enabled=True, player='Kodik', dub='Voice', seen=['1'], latest='Local', time=10)
     legacy_server = True
+    sync(a, 'offline')  # incomplete v2 response must not be acknowledged
+    legacy_server = False
     a('importEpisodeAlerts', rule=rule)
     a('addFavorite', anime_id=42)
     sync(a)
     sync(b)
     assert b('isFavorite', anime_id=42)['value']
-    assert b('listEpisodeAlerts')['alerts'] == []
-    legacy_server = False
-    sync(a)
-    sync(b)
     item, = b('listEpisodeAlerts')['alerts']
     assert item['id'] == 42 and item['dub'] == 'Voice' and item['player'] == 'Kodik'
     assert 'latest' not in item and 'seen' not in item
@@ -204,7 +202,7 @@ try:
     assert progress(b)['episode'] == '3'
     print('PASS crash after server commit, identical operation and revision on replay')
     other = dict(email=secrets.token_hex(10)+'@example.com', password=secret)
-    b('logout')
+    assert b('logout')['account']['revocation_confirmed']
     time.sleep(3.1)  # PocketBase limits password logins to two per three seconds.
     b('register', **other)
     assert b('getAccount')['account']['profile'] == {}
@@ -222,6 +220,16 @@ try:
     a('revokeDevice', device=device['id'])
     sync(b, 'expired')
     b('logout')
+    time.sleep(3.2)
+    b('login', **creds)
+    active = next(d['id'] for d in sync(b)['devices'] if d['current'])
+    offline = True
+    local = b('logout')['account']
+    assert not local['signed_in'] and local['revocation_confirmed'] is False
+    offline = False
+    assert active in [d['id'] for d in sync(a)['devices']]
+    a('revokeDevice', device=active)
+    print('PASS local logout reports unconfirmed remote revocation')
     time.sleep(3.2)
     b('login', **creds)
     delete = lambda **fields: instances['a'][1].request('deleteAccount', **fields)

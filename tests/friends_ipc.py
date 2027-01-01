@@ -71,6 +71,8 @@ try:
     print('PASS stable profile links, retired invites, independent requests and approval')
     b('request_profile',profile_id=alice)
     assert instances[0][1].request('syncNow')['account']['friend_requests']==1
+    assert not a('list',section='preview')['preview']
+    assert instances[0][1].request('getAccount')['account']['friend_requests']==1
     assert instances[0][1].request('getAccount')['account']['unread_notifications']==1
     request=a('inbox')['notifications'][0]
     assert request['kind']=='request' and request['unread']
@@ -133,6 +135,7 @@ try:
     a('accept',**relation)
     watching={'state':'watching','anime_id':33,'title':'Серия'}
     assert a('list')['people'][0]['presence']==watching
+    assert a('list',section='preview')['preview'][0]['presence']==watching
     def lists(user, action, status=200, **args):
         reply=instances[user][1].request('animeLists',selection=dict(action=action,**args))
         assert (reply['ok'] and status==200) or reply.get('status')==status,(action,reply,status)
@@ -140,7 +143,10 @@ try:
     draft=dict(kind='top',title='Топ',description='Зима',audience='none',
                items=[dict(anime_id=31,title='Небо',note='Лучшее'),dict(anime_id=5,title='Лето')])
     lists(1,'save',400,**dict(draft,items=draft['items']*2))
-    saved=lists(1,'save',**draft)
+    op=secrets.token_hex(16)
+    saved=lists(1,'save',operation_id=op,**draft)
+    assert lists(1,'save',operation_id=op,**draft)['list']['list_id']==saved['list']['list_id']
+    lists(1,'save',409,operation_id=op,**dict(draft,title='Изменено'))
     list_key=dict(list_id=saved['list']['list_id'])
     assert saved['list']['profile_id']==peer['profile_id'] and 'avatar' in saved['list']
     assert saved['items'][0]['note']=='Лучшее' and saved['list']['author']=='Борис'

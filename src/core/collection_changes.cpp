@@ -5,13 +5,15 @@
 #include "core.hpp"
 
 yani::Result<bool>
-Core::change_state(std::function<bool(aniparser::PersistentState &)> change,
-                   const AnimeSaveData* progressOnly) {
+Core::change_state(aniparser::LibraryField field,
+                   std::int64_t id,
+                   std::function<bool(aniparser::PersistentState &)> change) {
+  const bool progress_edit = field == aniparser::LibraryField::Progress;
   std::unique_lock save_lock(collection_save_mutex_);
   aniparser::PersistentState previous;
   {
     std::lock_guard lock(mutex_);
-    previous = persistent_state_locked();
+    previous = persistent_state_locked(progress_edit);
   }
   auto candidate = previous;
   try {
@@ -32,7 +34,7 @@ Core::change_state(std::function<bool(aniparser::PersistentState &)> change,
   for (const auto &entry : candidate.save_data)
     progress.emplace(entry.anime_id, entry);
   std::vector<std::int64_t> progress_changed;
-  {
+  if (progress_edit) {
     std::lock_guard lock(mutex_);
     for (const auto id : candidate.history) {
       const auto before = anime_save_data_.find(id);
@@ -43,8 +45,13 @@ Core::change_state(std::function<bool(aniparser::PersistentState &)> change,
         progress_changed.push_back(id);
     }
   }
-  auto saved = progressOnly ? save_manager_.saveProgress(*progressOnly)
-                            : save_manager_.saveState(candidate);
+  // An add at the current front is a successful no-op. Every other
+  // collection edit, including a status move, changes just its target ID.
+  if (!progress_edit && previous.history == candidate.history &&
+      previous.favorites == candidate.favorites &&
+      previous.anime_states == candidate.anime_states)
+    return true;
+  auto saved = save_manager_.saveChange(field, id, candidate);
   // Preserve the committed-error contract for alternate persistence backends.
   if (!saved && !(saved.error().data.is_object() &&
                   saved.error().data.value("committed", false)))
@@ -58,7 +65,7 @@ Core::change_state(std::function<bool(aniparser::PersistentState &)> change,
       if (previous.anime_states[i] != candidate.anime_states[i])
         ++anime_status_revisions_[i];
     }
-    anime_save_data_.swap(progress);
+    if (progress_edit) anime_save_data_.swap(progress);
     if (previous.history != candidate.history || !progress_changed.empty())
       ++history_revision_;
     if (previous.favorites != candidate.favorites) ++favorites_revision_;

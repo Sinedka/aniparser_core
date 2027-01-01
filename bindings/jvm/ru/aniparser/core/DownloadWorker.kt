@@ -2,6 +2,9 @@ package ru.aniparser.core
 
 import org.json.JSONArray
 import org.json.JSONObject
+import org.json.JSONException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.io.File
 import java.io.FileOutputStream
 
@@ -69,8 +72,19 @@ internal class DownloadWorker(
                 if (removed && !command.exists() && job.optString("state") in setOf("completed", "cancelled")) continue
                 before[file] = job.toString()
                 if (command.isFile) {
-                    applyCommand(job, JSONObject(command.readText()))
-                    commands[file] = command
+                    val parsed = readQueueCommand(command, job.getJSONArray("files").length())
+                    if (parsed == null) {
+                        log("Invalid download command quarantined", JSONException("Invalid command"))
+                        // Never abandon a running native transfer. A stopped job can
+                        // be resumed or cancelled once the corrupt command is gone.
+                        if (file.name !in active) {
+                            markInterrupted(file)
+                            continue
+                        }
+                    } else {
+                        applyCommand(job, parsed)
+                        commands[file] = command
+                    }
                 }
                 jobs[file] = job
                 if (removed) applyCommand(job, JSONObject().put("action", "cancel"))
@@ -333,4 +347,28 @@ internal class DownloadWorker(
         job.remove("offline_since")
         for (key in result.keys()) job.put(key, result.get(key))
     }
+}
+
+// I/O errors are retryable. Only move a command known to have invalid JSON or
+// invalid selectors. Preserve it for diagnostics without blocking the next one.
+internal fun readQueueCommand(command: File, episodeCount: Int): JSONObject? {
+    val raw = command.readText()
+    val parsed = try { JSONObject(raw) } catch (_: JSONException) { null }
+    fun validIndex(value: Any?) = value is Int && value in 0 until episodeCount
+    if (parsed != null) {
+        val action = parsed.opt("action")
+        val indices = parsed.optJSONArray("indices")
+        val selectors = when {
+            parsed.has("indices") -> !parsed.has("index") && indices != null && indices.length() > 0 &&
+                (0 until indices.length()).all { validIndex(indices.opt(it)) }
+            parsed.has("index") -> validIndex(parsed.opt("index"))
+            else -> true
+        }
+        val order = parsed.opt("order")
+        if (selectors && action in setOf("pause", "resume", "cancel", "next") &&
+            (action != "next" || order is Long || order is Int)) return parsed
+    }
+    Files.move(command.toPath(), File(command.path + ".invalid").toPath(),
+        StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+    return null
 }

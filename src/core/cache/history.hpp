@@ -15,6 +15,9 @@ struct AnimeSaveData {
   bool operator==(const AnimeSaveData &) const = default;
 };
 
+// One collection operation owns exactly one persistent key. Cropping a
+// collection to the visible window must never issue an implicit remove.
+enum class LibraryField { History, Favorite, Status, Progress };
 struct PersistentState {
   std::vector<std::int64_t> history;
   std::vector<std::int64_t> favorites;

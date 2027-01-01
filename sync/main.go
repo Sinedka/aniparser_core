@@ -25,6 +25,9 @@ type Op struct {
 	Value json.RawMessage `json:"value"`
 }
 type Batch struct {
+	Epoch           string `json:"epoch"`
+	Stream          string `json:"stream"`
+	Sequence        int64  `json:"sequence"`
 	AlertCursor     *int64 `json:"alert_cursor"`
 	ProfileRevision int64  `json:"profile_revision"`
 	Cursor          int64  `json:"cursor"`
@@ -182,14 +185,9 @@ func wins(o Op, r Row) bool {
 	if json.Unmarshal([]byte(r.Data), &before) != nil || json.Unmarshal(o.Value, &after) != nil {
 		return false
 	}
-	if before.Episode == after.Episode {
-		return after.Time > before.Time
-	}
-	a, ea := strconv.ParseFloat(after.Episode, 64)
-	b, eb := strconv.ParseFloat(before.Episode, 64)
-	return ea == nil && eb == nil && a > b
+	return laterProgress(before, after)
 }
-func apply(app core.App, u string, o Op) (Row, error) {
+func apply(app core.App, u string, o Op, replay bool) (Row, error) {
 	p := dbx.Params{"u": u, "k": o.Key, "id": o.ID, "v": string(o.Value)}
 	var rows []Row
 	err := app.DB().NewQuery("SELECT k,rev,data FROM entries WHERE owner={:u} AND k={:k}").Bind(p).All(&rows)
@@ -200,16 +198,15 @@ func apply(app core.App, u string, o Op) (Row, error) {
 	if len(rows) > 0 {
 		r = rows[0]
 	}
-	result, err := app.DB().NewQuery("INSERT OR IGNORE INTO receipts VALUES({:u},{:id})").Bind(p).Execute()
-	if err != nil {
-		return r, err
+	// A v1 operation committed just before upgrade may still be in flight.
+	var legacy int
+	if !replay {
+		if err := app.DB().NewQuery("SELECT EXISTS(SELECT 1 FROM receipts WHERE owner={:u} AND op={:id})").Bind(p).Row(&legacy); err != nil {
+			return r, err
+		}
 	}
-	n, err := result.RowsAffected()
-	if err != nil {
-		return r, err
-	}
-	if n == 1 && wins(o, r) {
-		result, err = app.DB().NewQuery("INSERT OR REPLACE INTO entries(owner,k,data) VALUES({:u},{:k},{:v})").Bind(p).Execute()
+	if !replay && legacy == 0 && wins(o, r) {
+		result, err := app.DB().NewQuery("INSERT OR REPLACE INTO entries(owner,k,data) VALUES({:u},{:k},{:v})").Bind(p).Execute()
 		if err != nil {
 			return r, err
 		}
@@ -238,6 +235,8 @@ func exchange(e *core.RequestEvent) error {
 	devices := []Device{}
 	var profile *Profile
 	var requests, unread int
+	var epoch string
+	var reset bool
 	denied := errors.New("expired session")
 	err := e.App.RunInTransaction(func(tx core.App) error {
 		p := dbx.Params{"u": u, "s": digest(e.Request.Header.Get("X-Session")), "t": time.Now().Unix(), "c": b.Cursor, "id": b.Revoke}
@@ -253,8 +252,23 @@ func exchange(e *core.RequestEvent) error {
 				return err
 			}
 		}
+		if err = tx.DB().NewQuery("SELECT epoch FROM sync_generation WHERE singleton=1").Row(&epoch); err != nil {
+			return err
+		}
+		if b.Epoch != epoch {
+			reset = true
+			b.Ops = nil
+			b.Cursor = 0
+			p["c"] = int64(0)
+			b.AlertCursor = new(int64)
+			b.ProfileRevision = -1
+		}
+		replay, err := checkpoint(tx, u, b)
+		if err != nil {
+			return err
+		}
 		for _, o := range b.Ops {
-			r, err := apply(tx, u, o)
+			r, err := apply(tx, u, o, replay)
 			if err != nil {
 				return err
 			}
@@ -279,7 +293,7 @@ func exchange(e *core.RequestEvent) error {
 		if err = tx.DB().NewQuery("SELECT coalesce(max(revision),0) FROM user_profiles WHERE owner={:u}").Bind(p).Row(&rev); err != nil {
 			return err
 		}
-		if rev != b.ProfileRevision {
+		if rev != b.ProfileRevision && rev != 0 {
 			v, err := readProfile(tx, u)
 			if err != nil {
 				return err
@@ -288,13 +302,16 @@ func exchange(e *core.RequestEvent) error {
 		}
 		return tx.DB().NewQuery("SELECT id,name,seen,secret={:s} AS current FROM devices WHERE owner={:u} AND expires>{:t} ORDER BY seen DESC").Bind(p).All(&devices)
 	})
+	if errors.Is(err, errSequence) {
+		return e.Error(409, "Unexpected sync sequence", nil)
+	}
 	if err == denied {
 		return e.UnauthorizedError("Session expired", nil)
 	}
 	if err != nil {
 		return err
 	}
-	return e.JSON(200, map[string]any{"unread_notifications": unread, "friend_requests": requests, "profile": profile, "ack": ack, "changes": changes, "alert_changes": alerts, "devices": devices, "verified": e.Auth.Verified(), "smtp": e.App.Settings().SMTP.Enabled})
+	return e.JSON(200, map[string]any{"epoch": epoch, "reset": reset, "unread_notifications": unread, "friend_requests": requests, "profile": profile, "ack": ack, "changes": changes, "alert_changes": alerts, "devices": devices, "verified": e.Auth.Verified(), "smtp": e.App.Settings().SMTP.Enabled})
 }
 func main() {
 	core.AppMigrations.Register(migrate, nil, "1798600000_sync_v1.go")
@@ -307,6 +324,9 @@ func main() {
 	core.AppMigrations.Register(migrateSocial, nil, "1798600007_social.go")
 	core.AppMigrations.Register(migrateBio, nil, "1798600008_profile_bio.go")
 	core.AppMigrations.Register(migrateLists, nil, "1798600009_anime_lists.go")
+	core.AppMigrations.Register(migrateAvatarPreviews, nil, "1798600010_previews.go")
+	core.AppMigrations.Register(migrateListOperations, nil, "1798600011_list_ops.go")
+	core.AppMigrations.Register(migrateStreams, nil, "1798600012_streams.go")
 	app := pocketbase.New()
 	app.OnRecordAuthRequest("users").BindFunc(login)
 	app.OnRecordAuthWithOAuth2Request("users").BindFunc(func(e *core.RecordAuthWithOAuth2RequestEvent) error {
@@ -335,7 +355,8 @@ func main() {
 		e.Router.POST("/api/ani/mail", func(r *core.RequestEvent) error {
 			return r.JSON(200, map[string]bool{"enabled": r.App.Settings().SMTP.Enabled})
 		})
-		e.Router.POST("/api/ani/v1", exchange).Bind(apis.RequireAuth("users"))
+		e.Router.POST("/api/ani/v1", func(r *core.RequestEvent) error { return r.Error(426, "Update AniParser to sync", nil) })
+		e.Router.POST("/api/ani/v2", exchange).Bind(apis.RequireAuth("users"))
 		return e.Next()
 	})
 	if err := app.Start(); err != nil {

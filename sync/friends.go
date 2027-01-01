@@ -79,12 +79,22 @@ func friends(e *core.RequestEvent) error {
 			if err != nil {
 				return err
 			}
-			if n, _ := res.RowsAffected(); n != 1 {
+			if n, err := res.RowsAffected(); err != nil {
+				return err
+			} else if n != 1 {
 				return e.NotFoundError("Unavailable", nil)
 			}
 			return nil
 		}
-		if err := once("UPDATE devices SET seen=unixepoch() WHERE owner={:u} AND secret={:s} AND expires>unixepoch()"); err != nil {
+		session, err := query("UPDATE devices SET seen=unixepoch() WHERE owner={:u} AND secret={:s} AND expires>unixepoch()").Execute()
+		if err != nil {
+			return err
+		}
+		active, err := session.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if active != 1 {
 			return e.UnauthorizedError("Invalid session", nil)
 		}
 		switch r.Action {
@@ -114,7 +124,30 @@ func friends(e *core.RequestEvent) error {
 			}
 			result["hearts"] = hearts
 			people := []connection{}
-			if err := query(`SELECT f.id,p.display_name,p.username,p.public_id,p.avatar,
+			if r.Section == "preview" {
+				// Return a distinct field. Core infers the incoming request
+				// count from "people" only for complete friendship snapshots.
+				var rows []struct {
+					connection
+					Status string `db:"presence"`
+					Anime  int64  `db:"anime"`
+					Title  string `db:"title"`
+				}
+				err := query(`SELECT f.id,p.display_name,p.username,p.public_id,p.preview AS avatar,'friend' state,
+` + friendStatusFields + friendStatusSource +
+					` ORDER BY (a.device IS NOT NULL) DESC, f.created DESC, f.rowid DESC LIMIT 5`).All(&rows)
+				if err != nil {
+					return err
+				}
+				for _, row := range rows {
+					person := row.connection
+					person.Presence = &friendStatus{State: row.Status, Anime: row.Anime, Title: row.Title}
+					people = append(people, person)
+				}
+				result["preview"] = people
+				return nil
+			}
+			if err := query(`SELECT f.id,p.display_name,p.username,p.public_id,p.preview AS avatar,
      CASE WHEN f.accepted THEN 'friend' WHEN f.inviter={:u} THEN 'incoming' ELSE 'outgoing' END state
      FROM friendships f JOIN user_profiles p ON p.owner=CASE WHEN f.inviter={:u} THEN f.applicant ELSE f.inviter END
      WHERE f.inviter={:u} OR f.applicant={:u} ORDER BY f.created DESC,f.rowid DESC`).All(&people); err != nil {
@@ -125,7 +158,6 @@ func friends(e *core.RequestEvent) error {
 				return err
 			}
 			for i := range people {
-				people[i].Avatar = avatarPreview(people[i].Avatar)
 				people[i].Presence = statuses[people[i].ProfileID]
 			}
 			items := []recommendation{}

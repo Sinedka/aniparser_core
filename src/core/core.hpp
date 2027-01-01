@@ -161,6 +161,12 @@ class Core {
   ~Core();
   using SyncCallback = std::function<void(nlohmann::json, bool)>;
   nlohmann::json accountCommand(const nlohmann::json &);
+  // Terminal cancellation, before joining IPC workers blocked in account I/O.
+  void requestSyncStop();
+  void trimAnimeCache(bool critical) {
+    std::lock_guard lock(mutex_);
+    anime_cache_.trimMemory(critical);
+  }
   void flushSync();
   std::uint64_t subscribeSync(SyncCallback);
   void unsubscribeSync(std::uint64_t);
@@ -330,10 +336,10 @@ class Core {
   void cancel_anime_status_subscription(AnimeStatus status,
                                         HistorySubscriptionId id);
   yani::Result<bool>
-  change_state(std::function<bool(aniparser::PersistentState &)> change,
-               const AnimeSaveData* progressOnly = nullptr);
+  change_state(aniparser::LibraryField field, std::int64_t id,
+               std::function<bool(aniparser::PersistentState &)> change);
   void drain_notifications();
-  aniparser::PersistentState persistent_state_locked() const;
+  aniparser::PersistentState persistent_state_locked(bool include_progress) const;
   void cache_feed_results_locked(const yani::FeedResponse &feed);
   ApiBackend backend_;
   TaskPool tasks_{4, 128};

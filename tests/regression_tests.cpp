@@ -1,4 +1,7 @@
 #include <gtest/gtest.h>
+#include <sqlite3.h>
+
+#include "user_storage.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -535,6 +538,108 @@ std::filesystem::path test_directory() {
           std::chrono::steady_clock::now().time_since_epoch().count());
   std::filesystem::create_directories(root);
   return root;
+}
+
+TEST(CoreRegression, SnapshotRestartKeepsOldLibraryUntilFinalPage) {
+  const auto dir = test_directory();
+  Json page = {{"reset", true}, {"epoch", std::string(32, 'a')},
+               {"alert_changes", Json::array()},
+               {"changes", {{{"key", "f:900"}, {"data", "true"}, {"rev", 1}}}}};
+  {
+    UserStorage db(dir);
+    db.select("account", false);
+    ASSERT_TRUE(db.accept(db.batch(true), page));
+    page["epoch"] = std::string(32, 'b');
+    page["changes"] = Json::array();
+    for (int i = 1; i <= 128; ++i)
+      page["changes"].push_back({{"key", "f:" + std::to_string(i)},
+                                 {"data", "true"}, {"rev", i}});
+    ASSERT_FALSE(db.accept(db.batch(true), page));
+    EXPECT_EQ(db.load().favorites, std::vector<std::int64_t>{900});
+  }
+  UserStorage db(dir);
+  db.select("account", false);
+  auto resumed = db.batch(true);
+  EXPECT_EQ(resumed.at("cursor"), 128);
+  EXPECT_TRUE(resumed.at("snapshot").get<bool>());
+  EXPECT_EQ(db.load().favorites, std::vector<std::int64_t>{900});
+  // A second restore during pagination invalidates all staged rows.
+  page["epoch"] = std::string(32, 'c');
+  page["changes"] = {{{"key", "f:500"}, {"data", "true"}, {"rev", 1}}};
+  ASSERT_TRUE(db.accept(resumed, page));
+  EXPECT_EQ(db.load().favorites, std::vector<std::int64_t>{500});
+  const auto next = db.batch(true);
+  EXPECT_EQ(next.at("epoch"), page.at("epoch"));
+}
+
+TEST(CoreRegression, UpgradeKeepsConflictBaseUntilGenerationChanges) {
+  const auto dir = test_directory();
+  {
+    UserStorage db(dir);
+    db.select("account", false);
+  }
+  sqlite3* raw = nullptr;
+  ASSERT_EQ(sqlite3_open((dir / "profiles.sqlite3").string().c_str(), &raw),
+            SQLITE_OK);
+  const auto code = sqlite3_exec(raw, R"(
+    DROP TABLE sync_state;
+    DROP TABLE sync_download;
+    DROP TABLE sync_stage;
+    DROP TABLE sync_archive;
+    PRAGMA user_version=2;
+    INSERT INTO records(u,k,v,rev) VALUES('account','f:7','null',4);
+    INSERT INTO outbox(u,k,v,base,id) VALUES('account','f:7','null',4,lower(hex(randomblob(16))));
+  )", nullptr, nullptr, nullptr);
+  sqlite3_close(raw);
+  ASSERT_EQ(code, SQLITE_OK);
+  UserStorage db(dir);
+  db.select("account", false);
+  Json snapshot = {{"reset", true}, {"epoch", std::string(32, 'a')},
+                   {"alert_changes", Json::array()},
+                   {"changes", {{{"key", "f:7"}, {"data", "true"}, {"rev", 8}}}}};
+  ASSERT_TRUE(db.accept(db.batch(true), snapshot));
+  auto pending = db.batch(true);
+  EXPECT_EQ(pending.at("ops").at(0).at("base"), 4);
+  snapshot["epoch"] = std::string(32, 'b');
+  ASSERT_TRUE(db.accept(pending, snapshot));
+  auto rebased = db.batch(true);
+  EXPECT_EQ(rebased.at("ops").at(0).at("base"), 8);
+  EXPECT_NE(rebased.at("stream"), pending.at("stream"));
+}
+
+TEST(CoreRegression, ConcurrentAnimeCacheAndPressure) {
+  const auto dir = test_directory();
+  data_dir(dir);
+  std::atomic<int> calls{0};
+  auto backend = fixtures();
+  backend.anime = [&](std::int64_t id,
+                      bool) -> yani::Result<yani::AnimeResult> {
+    ++calls;
+    yani::AnimeResult card;
+    card.anime_id = id;
+    return card;
+  };
+  Core core(backend);
+  std::promise<void> refreshed;
+  auto done = refreshed.get_future();
+  core.subscribeAnime(73, [&](auto, auto card, bool updated, auto) {
+    if (updated && card) refreshed.set_value();
+  });
+  ASSERT_EQ(done.wait_for(5s), std::future_status::ready);
+  std::atomic<int> hits{0};
+  std::vector<std::jthread> workers;
+  for (int t = 0; t < 6; ++t)
+    workers.emplace_back([&] {
+      for (int i = 0; i < 500; ++i) {
+        core.subscribeAnime(73, [&](auto, auto card, bool, auto) {
+          if (card && card->anime_id == 73) ++hits;
+        });
+        if (i % 20 == 0) core.trimAnimeCache(i % 40 == 0);
+      }
+    });
+  workers.clear();
+  EXPECT_EQ(hits, 3000);
+  EXPECT_EQ(calls, 1);
 }
 
 TEST(CoreRegression, DownloadedAnimeSurvivesCacheEviction) {

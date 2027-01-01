@@ -30,6 +30,38 @@ func migrateProfiles(app core.App) error {
 	return err
 }
 
+// Backfill in small batches. Loading every full-size JPEG together can
+// exceed the service memory budget even with a few thousand profiles.
+func migrateAvatarPreviews(app core.App) error {
+	if _, err := app.DB().NewQuery(`ALTER TABLE user_profiles ADD COLUMN preview TEXT NOT NULL DEFAULT '';
+ ALTER TABLE user_profiles ADD COLUMN display_search TEXT NOT NULL DEFAULT '';`).Execute(); err != nil {
+		return err
+	}
+	last := ""
+	for {
+		var rows []struct {
+			Owner  string `db:"owner"`
+			Avatar string `db:"avatar"`
+			Name   string `db:"display_name"`
+		}
+		if err := app.DB().NewQuery("SELECT owner,avatar,display_name FROM user_profiles WHERE owner>{:last} ORDER BY owner LIMIT 16").Bind(dbx.Params{"last": last}).All(&rows); err != nil {
+			return err
+		}
+		if len(rows) == 0 {
+			return nil
+		}
+		for _, row := range rows {
+			_, err := app.DB().NewQuery("UPDATE user_profiles SET preview={:preview},display_search={:search} WHERE owner={:owner}").Bind(dbx.Params{
+				"owner": row.Owner, "preview": avatarPreview(row.Avatar), "search": strings.ToLower(row.Name),
+			}).Execute()
+			if err != nil {
+				return err
+			}
+			last = row.Owner
+		}
+	}
+}
+
 func migrateBio(app core.App) error {
 	_, err := app.DB().NewQuery("ALTER TABLE user_profiles ADD COLUMN bio TEXT NOT NULL DEFAULT ''").Execute()
 	return err
@@ -104,6 +136,7 @@ func updateProfile(e *core.RequestEvent) error {
 	if !p.normalize() {
 		return e.BadRequestError("Invalid profile", nil)
 	}
+	preview := avatarPreview(p.Avatar)
 	err := e.App.RunInTransaction(func(tx core.App) error {
 		args := dbx.Params{"u": e.Auth.Id, "s": digest(e.Request.Header.Get("X-Session")), "n": p.Username, "d": p.DisplayName, "a": p.Avatar, "v": p.Revision}
 		res, err := tx.DB().NewQuery("UPDATE devices SET seen=unixepoch() WHERE owner={:u} AND secret={:s} AND expires>unixepoch()").Bind(args).Execute()
@@ -123,7 +156,7 @@ func updateProfile(e *core.RequestEvent) error {
 		if input.Bio == nil {
 			p.Bio = current.Bio
 		}
-		args["bio"] = p.Bio
+		args["bio"], args["preview"], args["search"] = p.Bio, preview, strings.ToLower(p.DisplayName)
 		var taken int
 		if err = tx.DB().NewQuery("SELECT count(*) FROM user_profiles WHERE username={:n} AND owner!={:u}").Bind(args).Row(&taken); err != nil {
 			return err
@@ -131,9 +164,9 @@ func updateProfile(e *core.RequestEvent) error {
 		if taken != 0 {
 			return e.Error(409, "Username taken", nil)
 		}
-		_, err = tx.DB().NewQuery(`INSERT INTO user_profiles(owner,username,display_name,avatar,revision,bio)
- VALUES({:u},{:n},{:d},{:a},{:v}+1,{:bio}) ON CONFLICT(owner) DO UPDATE SET
- username=excluded.username,display_name=excluded.display_name,avatar=excluded.avatar,revision=excluded.revision,bio=excluded.bio`).Bind(args).Execute()
+		_, err = tx.DB().NewQuery(`INSERT INTO user_profiles(owner,username,display_name,avatar,revision,bio,preview,display_search)
+ VALUES({:u},{:n},{:d},{:a},{:v}+1,{:bio},{:preview},{:search}) ON CONFLICT(owner) DO UPDATE SET
+ username=excluded.username,display_name=excluded.display_name,avatar=excluded.avatar,revision=excluded.revision,bio=excluded.bio,preview=excluded.preview,display_search=excluded.display_search`).Bind(args).Execute()
 		return err
 	})
 	if err != nil {

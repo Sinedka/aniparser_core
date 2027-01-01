@@ -1,6 +1,7 @@
 #pragma once
 #include <nlohmann/json.hpp>
 
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <stdexcept>
@@ -12,6 +13,7 @@ struct AccountError : std::runtime_error {
 };
 class AccountManager {
   using J = nlohmann::json;
+  std::atomic_bool cancelled{false};
   std::string key;
   J session;
   J pending;
@@ -21,6 +23,7 @@ class AccountManager {
 
   public:
   explicit AccountManager(const std::filesystem::path &);
+  void requestStop() { cancelled.store(true); }
   std::string profile() const;
   std::string email() const;
   void login(const J &input, bool signup);
@@ -31,7 +34,7 @@ class AccountManager {
   void finishOAuth(const J &);
   J updateProfile(const J &);
   bool deleteAccount(const J &input);
-  void logout();
+  bool logout();
   void mail(std::string email, bool verify);
   J exchange(const J &batch);
 };

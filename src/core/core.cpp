@@ -11,6 +11,9 @@ yani::Result<std::vector<yani::CatalogGenre>> Core::getGenres() const {
 }
 
 Core::Core(ApiBackend backend) : backend_(std::move(backend)) {
+  if (auto result = save_manager_.recoverRemoval(); !result)
+    std::cerr << "[offline cache] pending removal needs retry: "
+              << result.error().message << '\n';
   save_manager_.visitOfflineAnime([this](const yani::AnimeResult &anime) {
     anime_cache_.restoreOffline(anime);
   });
@@ -20,18 +23,11 @@ Core::Core(ApiBackend backend) : backend_(std::move(backend)) {
     std::cerr << "[core] storage is read-only: " << loaded.error().message
               << '\n';
   auto saved_state = loaded.value_or(aniparser::PersistentState{});
-  bool normalize_state =
-      saved_state.history.size() > kHistoryLimit ||
-      saved_state.favorites.size() > kHistoryLimit ||
-      std::any_of(saved_state.anime_states.begin(),
-                  saved_state.anime_states.end(),
-                  [](const auto &ids) { return ids.size() > kHistoryLimit; });
   history_.load(saved_state.history, kHistoryLimit);
   favorites_.load(saved_state.favorites, kHistoryLimit);
   std::unordered_set<std::int64_t> state_ids;
   for (std::size_t index = 0; index < anime_states_.size(); ++index) {
     auto &ids = saved_state.anime_states[index];
-    const auto original = ids;
     std::vector<std::int64_t> valid_ids;
     valid_ids.reserve(std::min(ids.size(), kHistoryLimit));
     for (const auto id : ids) {
@@ -40,7 +36,6 @@ Core::Core(ApiBackend backend) : backend_(std::move(backend)) {
         continue;
       valid_ids.push_back(id);
     }
-    normalize_state = normalize_state || valid_ids != original;
     ids = std::move(valid_ids);
     anime_states_[index].load(ids, kHistoryLimit);
   }
@@ -52,10 +47,6 @@ Core::Core(ApiBackend backend) : backend_(std::move(backend)) {
             << " history=" << history_.size()
             << " favorites=" << favorites_.size()
             << " states=" << state_ids.size() << '\n';
-  if (normalize_state) {
-    if (!save_manager_.saveState(persistent_state_locked()))
-      std::cerr << "[core] failed to persist trimmed collections\n";
-  }
   if (loaded && !settings_load_error_) {
     try {
       sync_ = std::make_unique<SyncEngine>(*this);

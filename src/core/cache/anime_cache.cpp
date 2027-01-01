@@ -6,6 +6,7 @@
 #include <cmath>
 #include <limits>
 
+#include "cache_memory.hpp"
 #include "json.hpp"
 
 namespace {
@@ -100,6 +101,8 @@ void AnimeCache::restoreOffline(const yani::AnimeResult &anime) {
   }
   if (entry->has_full_details) return;
   entry->value = anime;
+  weigh(*entry);
+  cleanCandidates(0, budget_);
   entry->has_full_details = true;
   // No refresh timestamp: deliver the saved snapshot and revalidate online.
 }
@@ -137,6 +140,7 @@ std::optional<yani::AnimeResult> AnimeCache::get(std::int64_t anime_id) const {
   const auto found = entries_.find(anime_id);
   if (found == entries_.end() || found->second->value.anime_id == 0)
     return std::nullopt;
+  touch(anime_id);
   return found->second->value;
 }
 
@@ -150,6 +154,7 @@ AnimeCache::finishRefresh(std::int64_t anime_id,
   entry.updating = false;
   if (anime) {
     entry.value = std::move(*anime);
+    weigh(entry);
     entry.refreshed_at = Clock::now();
     entry.card_refreshed_at = entry.refreshed_at;
     entry.has_full_details = true;
@@ -191,6 +196,7 @@ void AnimeCache::storeSearchResults(
       partial.views = result.views;
       partial.year = result.year;
       merge(entry->value, partial);
+      weigh(*entry);
     }
     entry->card_refreshed_at = refreshed_at;
     entry->addToSearch(search_key);
@@ -206,6 +212,7 @@ void AnimeCache::mergePartial(std::int64_t anime_id,
   if (!entry) return;
   checked_ids_.erase(anime_id);
   merge(entry->value, partial);
+  weigh(*entry);
   entry->card_refreshed_at = Clock::now();
   queueIfUnused(anime_id, *entry);
 }
@@ -267,13 +274,69 @@ void AnimeCache::markCardChecked(std::int64_t anime_id) {
   checked_ids_.insert_or_assign(anime_id, now);
 }
 
+void AnimeCache::touch(std::int64_t id) const {
+  const auto found = cleanup_candidate_index_.find(id);
+  if (found != cleanup_candidate_index_.end())
+    cleanup_candidates_.splice(cleanup_candidates_.end(), cleanup_candidates_,
+                               found->second);
+}
+
+void AnimeCache::observe(std::int64_t id, bool miss) {
+  // Keep only IDs of capacity victims. Cold scans and TTL refreshes cannot
+  // grow the cache. Require two hot windows, then discard the old evidence.
+  if (miss && ghosts_.erase(id)) ++reused_;
+  if (++observations_ < 128) return;
+  const bool scanning = reused_ >= 112;
+  hot_windows_ = reused_ >= 24 ? hot_windows_ + 1 : 0;
+  observations_ = reused_ = 0;
+  if (hot_windows_ < 2 || Clock::now() < resume_growth_) return;
+  hot_windows_ = 0;
+  if (bytes_ > budget_ * 2 / 3 || capacity_ >= kMaxCapacity) {
+    // At saturation a cyclic scan larger than RAM defeats pure LRU.
+    // Recycle recently scanned entries for one window of cache capacity.
+    if (scanning) scan_remaining_ = capacity_;
+    return;
+  }
+  capacity_ =
+      std::min(kMaxCapacity, bytes_ <= budget_ / 2 ? capacity_ * 2
+                                                   : capacity_ + capacity_ / 2);
+  ghosts_.clear();
+  victims_.clear();
+}
+
+void AnimeCache::weigh(Entry &entry) {
+  bytes_ -= entry.bytes;
+  // Hash and LRU nodes, bucket slots and allocator headers.
+  entry.bytes = sizeof(Entry) + 192 +
+                cache_memory::Heap<yani::AnimeResult>::bytes(entry.value);
+  bytes_ += entry.bytes;
+}
+
+void AnimeCache::trimMemory(bool critical) {
+  scan_remaining_ = 0;
+  capacity_ = std::min(capacity_,
+                       std::max<std::size_t>(critical ? 128 : 256,
+                                             capacity_ / (critical ? 4 : 2)));
+  resume_growth_ = Clock::now() + std::chrono::minutes(2);
+  ghosts_.clear();
+  victims_.clear();
+  observations_ = hot_windows_ = reused_ = 0;
+  cleanCandidates(0, critical ? budget_ / 4 : budget_ / 2);
+}
+
 AnimeCache::Entry* AnimeCache::findOrCreate(std::int64_t anime_id) {
-  if (const auto found = entries_.find(anime_id); found != entries_.end())
+  if (scan_remaining_) --scan_remaining_;
+  const auto found = entries_.find(anime_id);
+  observe(anime_id, found == entries_.end());
+  if (found != entries_.end()) {
+    touch(anime_id);
     return found->second.get();
-  cleanCandidates();
+  }
+  cleanCandidates(1, budget_);
   auto entry = std::make_unique<Entry>();
   auto* result = entry.get();
   entries_.emplace(anime_id, std::move(entry));
+  weigh(*result);
   return result;
 }
 
@@ -283,6 +346,7 @@ void AnimeCache::queueIfUnused(std::int64_t anime_id, const Entry &entry) {
     cleanup_candidate_index_.emplace(anime_id,
                                      std::prev(cleanup_candidates_.end()));
   }
+  cleanCandidates(0, budget_);
 }
 
 void AnimeCache::removeCandidate(std::int64_t anime_id) {
@@ -292,15 +356,32 @@ void AnimeCache::removeCandidate(std::int64_t anime_id) {
   cleanup_candidate_index_.erase(candidate);
 }
 
-void AnimeCache::cleanCandidates() {
-  while (entries_.size() - offline_count_ >= kCapacity &&
-         !cleanup_candidates_.empty()) {
-    const auto anime_id = cleanup_candidates_.front();
-    cleanup_candidates_.pop_front();
-    cleanup_candidate_index_.erase(anime_id);
-    const auto found = entries_.find(anime_id);
-    if (found != entries_.end() && found->second->canErase())
-      entries_.erase(found);
+void AnimeCache::cleanCandidates(std::size_t incoming, std::size_t limit) {
+  while (!cleanup_candidates_.empty() &&
+         (entries_.size() - offline_count_ + incoming > capacity_ ||
+          bytes_ > limit)) {
+    auto victim = cleanup_candidates_.begin();
+    if (scan_remaining_ && cleanup_candidates_.size() > 1)
+      victim = std::prev(cleanup_candidates_.end(), incoming ? 1 : 2);
+    const auto id = *victim;
+    removeCandidate(id);
+    const auto it = entries_.find(id);
+    if (it == entries_.end() || !it->second->canErase()) continue;
+    if (limit == budget_ && Clock::now() >= resume_growth_) {
+      // A serial disambiguates a victim evicted twice within the ring.
+      const auto serial = ++victim_index_;
+      victims_.emplace_back(id, serial);
+      ghosts_[id] = serial;
+      if (victims_.size() > kMaxCapacity) {
+        auto [old, generation] = victims_.front();
+        victims_.pop_front();
+        auto prev = ghosts_.find(old);
+        if (prev != ghosts_.end() && prev->second == generation)
+          ghosts_.erase(prev);
+      }
+    }
+    bytes_ -= it->second->bytes;
+    entries_.erase(it);
   }
 }
 

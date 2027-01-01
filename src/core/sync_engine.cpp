@@ -15,12 +15,16 @@ SyncEngine::SyncEngine(Core &c)
   worker = std::thread([this] { run(); });
 }
 SyncEngine::~SyncEngine() {
+  requestStop();
+  worker.join();
+}
+void SyncEngine::requestStop() {
+  account.requestStop();
   {
     std::lock_guard lock(wakeMutex);
     stopping = true;
   }
   wake.notify_one();
-  worker.join();
 }
 void SyncEngine::flush() {
   {
@@ -91,13 +95,21 @@ void SyncEngine::switchProfile(bool merge) {
   state["profile"] = db.profile();
 }
 void SyncEngine::exchange(std::string revoke) {
-  bool alerts = false;
+  bool alerts = true;
   for (int i = 0; i < 32; ++i) {
     auto body = db.batch(alerts);
     body["revoke"] = std::exchange(revoke, {});
-    body["profile_revision"] = state.at("profile").value("revision", 0LL);
+    body["profile_revision"] = body.value("snapshot", false)
+                                   ? -1LL
+                                   : state.at("profile").value("revision", 0LL);
     auto response = account.exchange(body);
+    if (!response.contains("alert_changes"))
+      throw AccountError(426, "Update sync server");
+    if (response.value("reset", false) && response.at("profile").is_null())
+      response["profile"] = J::object();
     if (response.contains("profile") && response.at("profile").is_object()) {
+      if (response.at("profile").value("revision", 0LL) == 0)
+        response["profile"] = J::object();
       db.cacheProfile(response.at("profile"));
       state["profile"] = response.at("profile");
     }
@@ -184,8 +196,9 @@ J SyncEngine::command(const J &input) {
       publish("local");
     } else if (method == "logout") {
       if (account.profile() != "guest") {
-        account.logout();
+        const bool revoked = account.logout();
         switchProfile(false);
+        state["revocation_confirmed"] = revoked;
         publish("local");
       }
     } else {
@@ -240,6 +253,9 @@ J SyncEngine::command(const J &input) {
 J Core::accountCommand(const J &j) {
   if (!sync_) throw AccountError(503, "Storage unavailable");
   return sync_->command(j);
+}
+void Core::requestSyncStop() {
+  if (sync_) sync_->requestStop();
 }
 void Core::flushSync() {
   if (sync_) sync_->flush();

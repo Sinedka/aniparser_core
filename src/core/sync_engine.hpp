@@ -27,6 +27,7 @@ class SyncEngine {
   public:
   explicit SyncEngine(Core &);
   ~SyncEngine();
+  void requestStop();
   J command(const J &);
   void flush();
 };

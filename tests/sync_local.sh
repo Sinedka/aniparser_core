@@ -17,7 +17,8 @@ curl -fs "$url/api/health" >/dev/null
 export HOME="$root" XDG_RUNTIME_DIR="$root" XDG_DATA_HOME="$root/local" XDG_CONFIG_HOME="$root/config"
 dbus-run-session -- bash -ec '
   printf "%s" "ephemeral-test" | gnome-keyring-daemon --unlock --components=secrets > /dev/null
-  exec python3 tests/sync_ipc.py "$@"
+  python3 tests/sync_ipc.py "$@"
+  exec python3 tests/sync_restore.py --server out/server "$@"
 ' test "$@"
 sleep 4
 python3 tests/sync_security.py "$url"

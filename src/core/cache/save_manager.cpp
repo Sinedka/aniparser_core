@@ -237,10 +237,12 @@ yani::Result<aniparser::PersistentState> SaveManager::legacyState() const {
 }
 
 yani::Result<void>
-SaveManager::saveProgress(const aniparser::AnimeSaveData &data) const {
+SaveManager::saveChange(aniparser::LibraryField field,
+                        std::int64_t id,
+                        const aniparser::PersistentState &state) const {
   if (load_error_) return std::unexpected(*load_error_);
   try {
-    storage_.saveProgress(data);
+    storage_.saveChange(field, id, state);
     return {};
   } catch (const std::exception &e) {
     return std::unexpected(yani::ApiError{.message = e.what()});

@@ -221,17 +221,11 @@ type friendStatus struct {
 	Title   string `db:"title" json:"title,omitempty"`
 }
 
-func friendStatuses(tx core.App, uid string) (map[string]*friendStatus, error) {
-	if uid == "" {
-		return nil, nil
-	}
-	var rows []*friendStatus
-	err := tx.DB().NewQuery(`
- SELECT p.public_id,
- CASE WHEN v.audience='none' THEN 'hidden' WHEN a.device IS NULL THEN 'offline'
+const friendStatusFields = ` CASE WHEN v.audience='none' THEN 'hidden' WHEN a.device IS NULL THEN 'offline'
       WHEN a.anime>0 THEN 'watching' ELSE 'online' END presence,
- coalesce(a.anime,0) anime, coalesce(a.title,'') title
- FROM friendships f
+ coalesce(a.anime,0) anime, coalesce(a.title,'') title`
+
+const friendStatusSource = ` FROM friendships f
  JOIN user_profiles p ON p.owner=CASE WHEN f.inviter={:u} THEN f.applicant ELSE f.inviter END
  LEFT JOIN profile_visibility v ON v.owner=p.owner AND v.section='activity'
  LEFT JOIN profile_presence a ON coalesce(v.audience,'friends') IN ('friends','all')
@@ -239,7 +233,16 @@ func friendStatuses(tx core.App, uid string) (map[string]*friendStatus, error) {
     WHERE d.owner=p.owner AND d.expires>unixepoch() AND act.updated>unixepoch()-75
     ORDER BY (act.anime>0) DESC,act.updated DESC LIMIT 1)
  WHERE f.accepted AND (f.inviter={:u} OR f.applicant={:u})
- AND NOT EXISTS(SELECT 1 FROM blocked_accounts b WHERE b.owner=p.owner)`).Bind(dbx.Params{"u": uid}).All(&rows)
+ AND NOT EXISTS(SELECT 1 FROM blocked_accounts b WHERE b.owner=p.owner)`
+
+func friendStatuses(tx core.App, uid string) (map[string]*friendStatus, error) {
+	if uid == "" {
+		return nil, nil
+	}
+	var rows []*friendStatus
+	err := tx.DB().NewQuery(`
+ SELECT p.public_id,
+` + friendStatusFields + friendStatusSource).Bind(dbx.Params{"u": uid}).All(&rows)
 	if err != nil {
 		return nil, err
 	}

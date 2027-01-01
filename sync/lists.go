@@ -30,6 +30,13 @@ func migrateLists(app core.App) error {
 	return err
 }
 
+func migrateListOperations(app core.App) error {
+	_, err := app.DB().NewQuery(`ALTER TABLE anime_lists ADD COLUMN create_op TEXT;
+ ALTER TABLE anime_lists ADD COLUMN create_hash TEXT;
+ CREATE UNIQUE INDEX list_operations ON anime_lists(owner,create_op) WHERE create_op IS NOT NULL;`).Execute()
+	return err
+}
+
 type listItem struct {
 	Anime int64  `json:"anime_id"`
 	Title string `json:"title"`
@@ -37,6 +44,7 @@ type listItem struct {
 }
 type listRequest struct {
 	Action      string     `json:"action"`
+	Operation   string     `json:"operation_id"`
 	ID          string     `json:"list_id"`
 	Code        string     `json:"code"`
 	Profile     string     `json:"profile_id"`
@@ -67,8 +75,8 @@ type listSummary struct {
 	Revision    int64         `db:"revision" json:"revision"`
 }
 
-const listSelect = `SELECT l.id,l.kind,l.title,l.description,p.display_name,p.username,p.public_id,p.avatar,
- l.owner={:u} mine,l.audience,l.size,l.score,l.revision FROM anime_lists l JOIN user_profiles p ON p.owner=l.owner
+const listFields = `SELECT l.id,l.kind,l.title,l.description,p.display_name,p.username,p.public_id,`
+const listJoin = ` l.owner={:u} mine,l.audience,l.size,l.score,l.revision FROM anime_lists l JOIN user_profiles p ON p.owner=l.owner
  WHERE NOT EXISTS(SELECT 1 FROM blocked_accounts b WHERE b.owner=l.owner) AND `
 const listAccess = `(l.owner={:u} OR l.audience='all' OR (l.audience='friends' AND EXISTS(
  SELECT 1 FROM friendships f WHERE f.accepted AND ((f.inviter=l.owner AND f.applicant={:u}) OR (f.applicant=l.owner AND f.inviter={:u})))))`
@@ -135,7 +143,7 @@ func animeLists(e *core.RequestEvent) error {
 				order = "l.score DESC,l.seq DESC"
 			}
 			lists := []listSummary{}
-			if err := q(listSelect + filter + " ORDER BY " + order + " LIMIT 21 OFFSET {:offset}").All(&lists); err != nil {
+			if err := q(listFields + "p.preview AS avatar," + listJoin + filter + " ORDER BY " + order + " LIMIT 21 OFFSET {:offset}").All(&lists); err != nil {
 				return err
 			}
 			if len(lists) > 20 {
@@ -152,7 +160,7 @@ func animeLists(e *core.RequestEvent) error {
 				id := lists[i].Profile
 				lists[i].Presence = statuses[id]
 				if _, ok := avatars[id]; !ok {
-					avatars[id] = avatarPreview(lists[i].Avatar)
+					avatars[id] = lists[i].Avatar
 				}
 				lists[i].Avatar = ""
 			}
@@ -176,6 +184,33 @@ func animeLists(e *core.RequestEvent) error {
 				p["secret"] = rand.Text()
 			}
 			if r.ID == "" {
+				// Legacy clients omit the operation ID. New editors reuse it
+				// across timeouts and receive the current state of the same list.
+				p["op"], p["hash"] = nil, nil
+				if r.Operation != "" {
+					if !idPattern.MatchString(r.Operation) {
+						return e.BadRequestError("Invalid operation", nil)
+					}
+					encoded, err := json.Marshal(r)
+					if err != nil {
+						return err
+					}
+					p["op"], p["hash"] = r.Operation, digest(string(encoded))
+					var matches []struct {
+						ID   string `db:"id"`
+						Hash string `db:"create_hash"`
+					}
+					if err := q("SELECT id,create_hash FROM anime_lists WHERE owner={:u} AND create_op={:op}").All(&matches); err != nil {
+						return err
+					}
+					if len(matches) > 0 {
+						if matches[0].Hash != p["hash"] {
+							return e.Error(409, "Operation changed", nil)
+						}
+						p["id"] = matches[0].ID
+						break
+					}
+				}
 				var profile, count int
 				if err := q("SELECT (SELECT count(*) FROM user_profiles WHERE owner={:u}), (SELECT count(*) FROM anime_lists WHERE owner={:u})").Row(&profile, &count); err != nil {
 					return err
@@ -188,8 +223,8 @@ func animeLists(e *core.RequestEvent) error {
 				}
 				r.ID = rand.Text()
 				p["id"] = r.ID
-				_, err = q(`INSERT INTO anime_lists(id,owner,kind,title,description,audience,secret,items,size)
- VALUES({:id},{:u},{:kind},{:title},{:desc},{:aud},{:secret},{:items},{:size})`).Execute()
+				_, err = q(`INSERT INTO anime_lists(id,owner,kind,title,description,audience,secret,items,size,create_op,create_hash)
+ VALUES({:id},{:u},{:kind},{:title},{:desc},{:aud},{:secret},{:items},{:size},{:op},{:hash})`).Execute()
 				if err != nil {
 					return err
 				}
@@ -221,7 +256,7 @@ func animeLists(e *core.RequestEvent) error {
 			return e.BadRequestError("Unknown action", nil)
 		}
 		var found []listSummary
-		if err := q(listSelect + "l.id={:id} AND (" + listAccess + " OR (l.audience='link' AND l.secret={:code} AND l.secret!=''))").All(&found); err != nil {
+		if err := q(listFields + "p.avatar," + listJoin + "l.id={:id} AND (" + listAccess + " OR (l.audience='link' AND l.secret={:code} AND l.secret!=''))").All(&found); err != nil {
 			return err
 		}
 		if len(found) == 0 {
